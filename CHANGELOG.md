@@ -1,3 +1,7 @@
+## Unreleased
+
+- test/env: `CleanupContext` gives a test's clean-up a context that still works. The test's own is over by then, so a delete sent with it removed nothing
+
 ## v0.9.1 (2026-10-20)
 
 - README: the tools that use the library are listed by the names they have now: the three metrics tools are Prometheus exporters, and sas-exporter and syslog-relay are added. Nothing in the library changes

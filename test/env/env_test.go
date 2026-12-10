@@ -476,3 +476,17 @@ func TestFiles(t *testing.T) {
 		t.Errorf("after a removal the changes = %v, want %v", got, want)
 	}
 }
+
+// A clean-up's context still works once the test's own is over.
+func TestCleanupContext(t *testing.T) {
+	t.Parallel()
+
+	t.Cleanup(func() {
+		if t.Context().Err() == nil {
+			t.Error("the test's own context still works in its clean-up; this helper is no longer needed")
+		}
+		if err := CleanupContext(t).Err(); err != nil {
+			t.Errorf("the clean-up's context is over: %v", err)
+		}
+	})
+}
