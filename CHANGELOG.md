@@ -1,4 +1,4 @@
-## Unreleased
+## v0.9.2 (2026-12-11)
 
 - **A test's clean-up can call the server.** Use `env.CleanupContext(t)`; calls made with the test's own context were dropped.
 
