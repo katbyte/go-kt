@@ -1,3 +1,7 @@
+## Unreleased
+
+- **The licence is now AGPL-3.0.** Anyone who runs a changed copy for others over a network must share their changes.
+
 ## v0.9.2 (2026-12-11)
 
 - **A test's clean-up can call the server.** Use `env.CleanupContext(t)`; calls made with the test's own context were dropped.
