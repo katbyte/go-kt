@@ -2,6 +2,7 @@ package acctest
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"slices"
@@ -119,6 +120,40 @@ func TestCallsAreCounted(t *testing.T) {
 	_ = s.Session.Close()
 	if _, err := s.CoverageReport(); err == nil || !strings.Contains(err.Error(), "could not list tools") {
 		t.Errorf("the report of a closed session = %v", err)
+	}
+}
+
+// A number in an answer comes back as a plain number, as tests compare it to one, though the SDK reads it as a json.Number.
+func TestNumbersArePlain(t *testing.T) {
+	t.Parallel()
+
+	srv := mcp.NewServer(&mcp.Implementation{Name: "t", Version: "0"}, nil)
+	type out struct {
+		Count int     `json:"count"`
+		Share float64 `json:"share"`
+	}
+	mcp.AddTool(srv, &mcp.Tool{Name: "count"}, func(_ context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, out, error) {
+		return nil, out{Count: 3, Share: 0.5}, nil
+	})
+
+	s, err := Connect(context.WithoutCancel(t.Context()), srv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Session.Close() })
+
+	got := s.Call(t, "count", nil)
+	if got["count"] != 3.0 || got["share"] != 0.5 {
+		t.Errorf("count = %#v, want 3 and 0.5 as plain numbers", got)
+	}
+	if n := Num(t, got["count"], "count"); n != 3 {
+		t.Errorf("Num = %d", n)
+	}
+
+	for _, notAnObject := range []any{nil, []any{json.Number("1")}, "text"} {
+		if out, ok := Answer(notAnObject); ok || out != nil {
+			t.Errorf("Answer(%#v) = %v, %t; want nothing", notAnObject, out, ok)
+		}
 	}
 }
 

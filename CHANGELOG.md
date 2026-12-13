@@ -1,6 +1,9 @@
 ## Unreleased
 
 - **The licence is now AGPL-3.0.** Anyone who runs a changed copy for others over a network must share their changes.
+- **MCP test suites work with go-sdk 1.9, which is now needed.** It hands back numbers in a form every number check refused.
+- **`acctest.Answer` reads a tool's answer with plain numbers,** for a test that calls the SDK itself.
+- **Built and tested with Go 1.27.5 and the newest modules.**
 
 ## v0.9.2 (2026-12-11)
 
