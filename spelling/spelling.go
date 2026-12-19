@@ -112,32 +112,47 @@ func Letters(s string) int { return utf8.RuneCountInString(s) }
 // TruncationOf reports whether short is long cut off ("warner bros" in "warner bros pictures"): at least six letters, and whole words. Both are keys
 // (Key).
 func TruncationOf(short, long string) bool {
-	if short == long || Letters(strings.ReplaceAll(short, " ", "")) < 6 {
+	if len(long) <= len(short) || long[len(short)] != ' ' || !strings.HasPrefix(long, short) {
 		return false
 	}
 
-	return strings.HasPrefix(long, short+" ")
+	return Letters(short)-strings.Count(short, " ") >= 6
 }
 
 // InitialsOf reports whether two keys are one person's name, one with the first name reduced to its initial: "c z dunn" is "christian dunn". The last
 // name must match and be three letters or more, and the initial one letter: "joe hill" and "joey w hill" are two people.
 func InitialsOf(short, long string) bool {
-	sw, lw := strings.Fields(short), strings.Fields(long)
-	if len(sw) < 2 || len(lw) < 2 || short == long {
+	a, last, several := ends(short)
+	b, lastOfLong, severalInLong := ends(long)
+	if !several || !severalInLong || short == long {
 		return false
 	}
 
-	last := sw[len(sw)-1]
-	if Letters(last) < 3 || last != lw[len(lw)-1] {
+	if Letters(last) < 3 || last != lastOfLong {
 		return false
 	}
 
-	a, b := sw[0], lw[0]
 	if Letters(a) > Letters(b) {
 		a, b = b, a
 	}
 
 	return Letters(a) == 1 && Letters(b) > 1 && strings.HasPrefix(b, a)
+}
+
+// ends is the first and last words of a name, and whether it has more than one: all InitialsOf reads, without a list of every word made for each
+// pair of names.
+func ends(s string) (first, last string, several bool) {
+	s = strings.TrimSpace(s)
+
+	at := strings.IndexFunc(s, unicode.IsSpace)
+	if at < 0 {
+		return s, s, false
+	}
+
+	end := strings.LastIndexFunc(s, unicode.IsSpace)
+	_, size := utf8.DecodeRuneInString(s[end:])
+
+	return s[:at], s[end+size:], true
 }
 
 // TypoApart reports whether two keys differ by a slip: one edit at six letters or more, two at twelve when they start with the same word, and every

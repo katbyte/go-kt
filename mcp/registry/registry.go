@@ -142,9 +142,7 @@ type pending struct {
 	loose         map[string]bool
 	looseAnswered map[string]bool
 	looseInput    bool
-	// answers are the JSON names the tool answers under, however deep
-	answers  map[string]bool
-	register func(*mcp.Server)
+	register      func(*mcp.Server)
 }
 
 // Registry collects an application's tools before any is registered, so a selection is checked against all of them: a pattern that names no tool is
@@ -155,11 +153,13 @@ type Registry struct {
 	// leave is LeaveAsIs and quoted BlankAddresses, as sets
 	leave  map[string]bool
 	quoted map[string]bool
+	// answers are the JSON names any tool answers under, however deep
+	answers map[string]bool
 }
 
 // New makes an empty registry.
 func New(cfg Config) *Registry {
-	r := &Registry{cfg: cfg, leave: map[string]bool{}, quoted: map[string]bool{}}
+	r := &Registry{cfg: cfg, leave: map[string]bool{}, quoted: map[string]bool{}, answers: map[string]bool{}}
 	for _, name := range cfg.LeaveAsIs {
 		r.leave[name] = true
 	}
@@ -208,6 +208,7 @@ func Add[In, Out any](r *Registry, kind Kind, t *mcp.Tool, h mcp.ToolHandlerFor[
 		delete(looseAnswered, name)
 	}
 
+	answerNames(reflect.TypeFor[Out](), r.answers, map[reflect.Type]bool{})
 	r.pending = append(r.pending, pending{
 		name:          t.Name,
 		kind:          kind,
@@ -216,7 +217,6 @@ func Add[In, Out any](r *Registry, kind Kind, t *mcp.Tool, h mcp.ToolHandlerFor[
 		loose:         loose,
 		looseAnswered: looseAnswered,
 		looseInput:    freeForm(reflect.TypeFor[In]()),
-		answers:       answerNames(reflect.TypeFor[Out](), map[string]bool{}, map[reflect.Type]bool{}),
 		register:      func(server *mcp.Server) { mcp.AddTool(server, t, wrapped) },
 	})
 }
@@ -265,13 +265,13 @@ func jsonName(f reflect.StructField) string {
 }
 
 // answerNames adds to names the JSON names a type answers under, however deep; seen stops a type that holds itself from looping.
-func answerNames(t reflect.Type, names map[string]bool, seen map[reflect.Type]bool) map[string]bool {
+func answerNames(t reflect.Type, names map[string]bool, seen map[reflect.Type]bool) {
 	switch t.Kind() {
 	case reflect.Pointer, reflect.Slice, reflect.Array, reflect.Map:
 		answerNames(t.Elem(), names, seen)
 	case reflect.Struct:
 		if seen[t] {
-			return names
+			return
 		}
 		seen[t] = true
 		for f := range t.Fields() {
@@ -286,8 +286,6 @@ func answerNames(t reflect.Type, names map[string]bool, seen map[reflect.Type]bo
 		}
 	default:
 	}
-
-	return names
 }
 
 // LeaveAsIsUnused is the names in Config.LeaveAsIs that no tool answers a field under, for a server's test to hold to none: a name left behind by a
@@ -301,7 +299,7 @@ func (r *Registry) BlankAddressesUnused() []string { return r.unused(r.cfg.Blank
 func (r *Registry) unused(names []string) []string {
 	var unused []string
 	for _, name := range names {
-		if !slices.ContainsFunc(r.pending, func(p pending) bool { return p.answers[name] }) {
+		if !r.answers[name] {
 			unused = append(unused, name)
 		}
 	}

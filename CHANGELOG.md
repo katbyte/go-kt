@@ -1,6 +1,7 @@
 ## Unreleased
 
 - **Cleaning MCP answers, folding names and finding typos are several times faster and use far less memory.**
+- **A metrics page is written about a third faster,** and an audit's name and space checks use far less memory.
 
 ## v0.9.3 (2026-12-12)
 
