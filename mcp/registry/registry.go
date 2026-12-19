@@ -3,7 +3,8 @@
 // Each tool is added with a kind: read, write, or delete for what cannot be put back. A read-only session gets the read tools; the delete tools wait
 // for the operator to ask; toolsets, an allow list and a deny list narrow the rest. Around every call: a panic becomes an error, empty lists go out
 // as [], a line is written for each write with its credentials blanked, and a failure's words and, when asked, an answer's are cleaned of what should
-// not reach a model. The tools themselves are the application's (Config).
+// not reach a model. Once no tool has run for a while, memory no longer needed goes back to the operating system. The tools themselves are the
+// application's (Config).
 package registry
 
 import (
@@ -18,6 +19,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -103,6 +105,9 @@ type Config struct {
 	// query values and fragment (outside.BlankAddresses). Other answers are left alone: a link a caller follows needs its query. BlankAddressesUnused
 	// finds a stale name.
 	BlankAddresses []string
+	// FreeMemoryAfter is how long no tool has run before the server hands the memory it no longer needs back to the operating system: after a large
+	// answer Go otherwise keeps it for minutes. 0 is DefaultFreeMemoryAfter; less than 0 never hands it back early.
+	FreeMemoryAfter time.Duration
 }
 
 // Selection is what one session asks for.
@@ -155,11 +160,13 @@ type Registry struct {
 	quoted map[string]bool
 	// answers are the JSON names any tool answers under, however deep
 	answers map[string]bool
+	// quiet hands memory back once no tool has run for a while
+	quiet *quiet
 }
 
 // New makes an empty registry.
 func New(cfg Config) *Registry {
-	r := &Registry{cfg: cfg, leave: map[string]bool{}, quoted: map[string]bool{}, answers: map[string]bool{}}
+	r := &Registry{cfg: cfg, leave: map[string]bool{}, quoted: map[string]bool{}, answers: map[string]bool{}, quiet: newQuiet(cfg.FreeMemoryAfter)}
 	for _, name := range cfg.LeaveAsIs {
 		r.leave[name] = true
 	}
@@ -662,6 +669,10 @@ func (r *Registry) calls(tools map[string]pending) mcp.Middleware {
 			if method != "tools/call" || !ok || call.Params == nil {
 				return next(ctx, method, req)
 			}
+
+			r.quiet.started()
+			defer r.quiet.ended()
+
 			p, known := tools[call.Params.Name]
 			if !known {
 				return next(ctx, method, req)
