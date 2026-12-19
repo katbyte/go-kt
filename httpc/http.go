@@ -13,6 +13,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -189,12 +190,7 @@ func (c *Client) Fetch(req *http.Request, limit int64) (*http.Response, []byte, 
 			return nil, nil, err
 		}
 
-		// one byte past the limit is read to know the answer went on; the largest limit there is has no byte past it, and is no limit
-		var answer io.Reader = resp.Body
-		if limit < math.MaxInt64 {
-			answer = io.LimitReader(resp.Body, limit+1)
-		}
-		body, err := io.ReadAll(answer)
+		body, err := read(resp, limit)
 		_ = resp.Body.Close()
 		if err == nil {
 			if int64(len(body)) > limit {
@@ -215,6 +211,47 @@ func (c *Client) Fetch(req *http.Request, limit int64) (*http.Response, []byte, 
 			return resp, nil, errors.Join(req.Context().Err(), err)
 		}
 	}
+}
+
+// read is an answer's body, whole, or up to one byte past the limit so a longer one is known for what it is. An answer that says how long it is, and
+// fits, is read into one piece of that size; gathered as it comes it costs about twice its size, as one that states no length still does.
+func read(resp *http.Response, limit int64) ([]byte, error) {
+	// the largest limit there is has no byte past it, and is no limit
+	var answer io.Reader = resp.Body
+	if limit < math.MaxInt64 {
+		answer = io.LimitReader(resp.Body, limit+1)
+	}
+
+	if resp.ContentLength <= 0 || resp.ContentLength > limit || resp.Body == http.NoBody {
+		return io.ReadAll(answer)
+	}
+
+	body := make([]byte, resp.ContentLength)
+	for n := 0; n < len(body); {
+		m, err := answer.Read(body[n:])
+		n += m
+
+		// an answer that ends early and says nothing of it is taken as it came, as it always was
+		if errors.Is(err, io.EOF) {
+			return body[:n], nil
+		}
+		if err != nil {
+			return body[:n], err
+		}
+	}
+
+	// an answer longer than it said is still read whole
+	var more [1]byte
+	if _, err := io.ReadFull(answer, more[:]); err != nil {
+		if errors.Is(err, io.EOF) {
+			err = nil
+		}
+
+		return body, err
+	}
+	rest, err := io.ReadAll(answer)
+
+	return slices.Concat(body, more[:], rest), err
 }
 
 func (c *Client) debugf(format string, args ...any) {

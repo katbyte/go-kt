@@ -18,6 +18,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"testing/iotest"
 	"time"
 )
 
@@ -886,5 +887,43 @@ func TestNewOnABaseOfTheCallersOwn(t *testing.T) {
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusOK || base.count() != 2 {
 		t.Errorf("status %d after %d requests through the caller's transport, want 200 after 2: the retries sit on top of it", resp.StatusCode, base.count())
+	}
+}
+
+// said is a transport whose every answer is this text, which it says is so many bytes long: -1 is no word on its length, as a compressed answer or one
+// sent in pieces has none.
+type said struct {
+	text   string
+	length int64
+}
+
+func (s said) RoundTrip(req *http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(iotest.OneByteReader(strings.NewReader(s.text))), ContentLength: s.length, Request: req}, nil
+}
+
+// Fetch reads the answer that came, whatever it was said to be: the length an answer states sizes the read and is not taken on trust.
+func TestFetchReadsWhatCame(t *testing.T) {
+	t.Parallel()
+
+	for name, length := range map[string]int64{"its true length": int64(len(whole)), "no length": -1, "nothing": 0, "less than came": 5, "more than came": 500} {
+		t.Run("an answer that says "+name, func(t *testing.T) {
+			t.Parallel()
+
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://service.invalid/", http.NoBody)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			o := atOnce()
+			o.Base = said{whole, length}
+			if _, body, err := New(o).Fetch(req, 1<<20); err != nil || string(body) != whole { //nolint:bodyclose // Fetch hands the body back read and closed
+				t.Errorf("Fetch = %q (%v), want the answer as it came", body, err)
+			}
+
+			// a limit holds for what came, not for what was said
+			if _, _, err := New(o).Fetch(req, int64(len(whole))-1); !errors.Is(err, ErrTooLarge) { //nolint:bodyclose // Fetch hands the body back read and closed
+				t.Errorf("under a limit one byte short Fetch = %v, want it refused", err)
+			}
+		})
 	}
 }
