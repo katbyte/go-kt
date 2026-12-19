@@ -17,6 +17,7 @@ import (
 	"runtime/debug"
 	"slices"
 	"strings"
+	"sync"
 	"unicode"
 	"unicode/utf8"
 
@@ -351,19 +352,16 @@ func (r *Registry) clean(v reflect.Value, text func(string) string) {
 			r.clean(v.Elem(), text)
 		}
 	case reflect.Interface:
-		// what an interface holds cannot be changed where it is, so a copy is cleaned and put in its place
-		if v.IsNil() || !v.CanSet() {
+		if !v.CanSet() {
 			return
 		}
-		held := reflect.New(v.Elem().Type()).Elem()
-		held.Set(v.Elem())
-		r.clean(held, text)
-		v.Set(held)
+		if cleaned, changed := r.cleanHeld(v, text); changed {
+			v.Set(cleaned)
+		}
 	case reflect.Struct:
-		for i := range v.NumField() {
-			f := v.Type().Field(i)
-			if name := jsonName(f); name != "-" && (f.IsExported() || f.Anonymous) && !r.leave[name] {
-				r.clean(v.Field(i), r.under(name, text))
+		for _, f := range fieldsOf(v.Type()) {
+			if !r.leave[f.name] {
+				r.clean(v.Field(f.index), r.under(f.name, text))
 			}
 		}
 	case reflect.Slice, reflect.Array:
@@ -377,6 +375,35 @@ func (r *Registry) clean(v reflect.Value, text func(string) string) {
 	default:
 		// a number, a flag: nothing to clean
 	}
+}
+
+// field is a struct field an answer is under: where it is in the struct and the name it is answered under.
+type field struct {
+	index int
+	name  string
+}
+
+// answered is fieldsOf's work by type, done once for each: reading a type's fields afresh for every value in an answer made garbage of each.
+var answered sync.Map
+
+// fieldsOf is the fields of a struct type that are answered, exported or embedded and not kept out, with their names.
+func fieldsOf(t reflect.Type) []field {
+	if known, ok := answered.Load(t); ok {
+		if fields, isFields := known.([]field); isFields {
+			return fields
+		}
+	}
+
+	var out []field
+	for i := range t.NumField() {
+		f := t.Field(i)
+		if name := jsonName(f); name != "-" && (f.IsExported() || f.Anonymous) {
+			out = append(out, field{index: i, name: name})
+		}
+	}
+	answered.Store(t, out)
+
+	return out
 }
 
 // under is what to do to the text under a name: unquoted for a BlankAddresses name, otherwise whatever was being done above.
@@ -405,31 +432,80 @@ func (r *Registry) cleanMap(v reflect.Value, text func(string) string) {
 		return
 	}
 
-	named := v.Type().Key().Kind() == reflect.String
-	keys := v.MapKeys()
-	if named {
-		slices.SortFunc(keys, func(a, b reflect.Value) int { return cmp.Compare(a.String(), b.String()) })
+	named, deep := v.Type().Key().Kind() == reflect.String, holdsText(v.Type().Elem())
+	if !named && !deep {
+		return
 	}
-	for _, k := range keys {
-		if named && r.leave[k.String()] {
+
+	// each entry is read into these two in turn, rather than copied out afresh
+	key, value := reflect.New(v.Type().Key()).Elem(), reflect.New(v.Type().Elem()).Elem()
+	var renamed []string
+	for entry := v.MapRange(); entry.Next(); {
+		key.SetIterKey(entry)
+		if named && r.leave[key.String()] {
 			continue
 		}
 
-		below := text
-		if named {
-			below = r.under(k.String(), text)
-		}
-		held := reflect.New(v.Type().Elem()).Elem()
-		held.Set(v.MapIndex(k))
-		r.clean(held, below)
+		if deep {
+			below := text
+			if named {
+				below = r.under(key.String(), text)
+			}
 
-		if named {
-			if cleaned := reflect.ValueOf(r.cleaned(k.String())).Convert(k.Type()); cleaned.String() != k.String() && !v.MapIndex(cleaned).IsValid() {
-				v.SetMapIndex(k, reflect.Value{})
-				k = cleaned
+			value.SetIterValue(entry)
+			if cleaned, changed := r.cleanHeld(value, below); changed {
+				v.SetMapIndex(key, cleaned)
 			}
 		}
-		v.SetMapIndex(k, held)
+
+		if named && r.cleaned(key.String()) != key.String() {
+			renamed = append(renamed, key.String())
+		}
+	}
+
+	// keys are renamed once the walk is done, and in order, so two that clean to one key keep the same one each run
+	slices.Sort(renamed)
+	for _, name := range renamed {
+		from, to := reflect.ValueOf(name).Convert(key.Type()), reflect.ValueOf(r.cleaned(name)).Convert(key.Type())
+		if !v.MapIndex(to).IsValid() {
+			v.SetMapIndex(to, v.MapIndex(from))
+			v.SetMapIndex(from, reflect.Value{})
+		}
+	}
+}
+
+// cleanHeld cleans a value that cannot be changed where it is, a map's or an interface's, and gives back what to put in its place, or false when
+// nothing needs putting back: what is reached through a map, a pointer or a list is cleaned where it is, and text that comes out the same stays.
+func (r *Registry) cleanHeld(v reflect.Value, text func(string) string) (reflect.Value, bool) {
+	held := v
+	if v.Kind() == reflect.Interface {
+		if v.IsNil() {
+			return v, false
+		}
+		held = v.Elem()
+	}
+
+	switch held.Kind() {
+	case reflect.Map, reflect.Pointer, reflect.Slice:
+		r.clean(held, text)
+
+		return v, false
+	case reflect.String:
+		s := text(held.String())
+		if s == held.String() {
+			return v, false
+		}
+
+		return reflect.ValueOf(s).Convert(held.Type()), true
+	case reflect.Struct, reflect.Array:
+		cleaned := reflect.New(held.Type()).Elem()
+		cleaned.Set(held)
+		r.clean(cleaned, text)
+
+		return cleaned, true
+	default:
+		// a number, a flag: nothing to clean
+		return v, false
 	}
 }
 
@@ -510,8 +586,8 @@ func emptyNils(v reflect.Value) {
 			emptyNils(v.Elem())
 		}
 	case reflect.Struct:
-		for _, f := range v.Fields() {
-			emptyNils(f)
+		for i := range v.NumField() { //nolint:modernize // Fields reads each field's description too, which made garbage of every field of every answer
+			emptyNils(v.Field(i))
 		}
 	case reflect.Slice:
 		if v.IsNil() {
@@ -521,8 +597,14 @@ func emptyNils(v reflect.Value) {
 
 			return
 		}
-		for i := range v.Len() {
-			emptyNils(v.Index(i))
+
+		// a list of text or numbers has nothing in it to fill
+		switch v.Type().Elem().Kind() {
+		case reflect.Pointer, reflect.Struct, reflect.Slice, reflect.Map:
+			for i := range v.Len() {
+				emptyNils(v.Index(i))
+			}
+		default:
 		}
 	case reflect.Map:
 		if v.IsNil() && v.CanSet() {

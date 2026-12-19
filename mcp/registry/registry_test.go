@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -789,6 +790,24 @@ func TestAnswersAreCleaned(t *testing.T) {
 	res, err = cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "thing_say", Arguments: map[string]any{}})
 	if err != nil || res.IsError || said(res) != "found Zzyzx R\u2026" {
 		t.Errorf("a result's own words = %v %q, want them cleaned and cut", err, said(res))
+	}
+}
+
+// A map's values are cleaned whatever they are, and a key that cleans to one already there, or to one another key took first, keeps its own.
+func TestMapsAreCleaned(t *testing.T) {
+	t.Parallel()
+
+	r := New(Config{CleanAnswers: 100})
+	rows := map[string]dirtyRow{"one": {Title: dirty}}
+	keys := map[string]int{"Zzyzx\u200b Road": 1, "Zzyzx\u200c Road": 2, "Old\u200b Road": 3, "Old Road": 4}
+	r.clean(reflect.ValueOf(&rows).Elem(), r.cleaned)
+	r.clean(reflect.ValueOf(&keys).Elem(), r.cleaned)
+
+	if rows["one"].Title != cleaned {
+		t.Errorf("a row held in a map = %q, want it cleaned", rows["one"].Title)
+	}
+	if want := map[string]int{cleaned: 1, "Zzyzx\u200c Road": 2, "Old\u200b Road": 3, "Old Road": 4}; !maps.Equal(keys, want) {
+		t.Errorf("keys that clean alike = %v, want %v", keys, want)
 	}
 }
 

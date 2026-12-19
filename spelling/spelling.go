@@ -14,29 +14,40 @@ import (
 // fi". Letters of other scripts are kept, so two Japanese titles stay two values.
 func Key(s string) string {
 	var b strings.Builder
+	b.Grow(len(s))
+
 	latin := false // the last rune written was plain ASCII
-	for _, r := range strings.ToLower(s) {
+	gap := false   // a space comes before what is written next: one for a run of them, and none at either end
+	space := func() {
+		if gap && b.Len() > 0 {
+			b.WriteByte(' ')
+		}
+		gap = false
+	}
+
+	for _, r := range s {
+		r = unicode.ToLower(r)
 		switch {
-		case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == ' ':
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9':
+			space()
 			b.WriteRune(r)
-			latin = r != ' '
-		case r == '_' || r == '-' || r == '.' || r == '/':
-			b.WriteRune(' ')
-			latin = false
+			latin = true
+		case r == ' ', r == '_' || r == '-' || r == '.' || r == '/':
+			gap, latin = true, false
 		case r > unicode.MaxASCII && unicode.IsSpace(r):
 			// an ideographic or a non-breaking space is still a space
-			b.WriteRune(' ')
-			latin = false
+			gap, latin = true, false
 		case r > unicode.MaxASCII:
 			// Amélie is Amelie, not Amlie; 進撃の巨人 is itself, not nothing
 			if spelling, word := WordRune(r, latin); word && spelling != "" {
+				space()
 				b.WriteString(spelling)
 				latin = spelling[0] < utf8.RuneSelf
 			}
 		}
 	}
 
-	return strings.Join(strings.Fields(b.String()), " ")
+	return b.String()
 }
 
 // WordRune is how a name fold reads a rune past ASCII: an accented Latin letter as its plain spelling (FoldLetter), any other letter or digit as
@@ -60,14 +71,20 @@ func WordRune(r rune, afterLatin bool) (spelling string, word bool) {
 
 // FoldLetter is the plain-ASCII spelling of an accented Latin letter, or "" for a rune that is not one: é is e, ß is ss, þ is th.
 func FoldLetter(r rune) string {
+	return folds[r]
+}
+
+// folds is foldTable by letter, to look one up at once.
+var folds = func() map[rune]string {
+	out := map[rune]string{}
 	for ascii, accented := range foldTable {
-		if strings.ContainsRune(accented, r) {
-			return ascii
+		for _, r := range accented {
+			out[r] = ascii
 		}
 	}
 
-	return ""
-}
+	return out
+}()
 
 // foldTable is the accented Latin letters by their plain spelling, lowercase; a value is lowercased before it is folded.
 var foldTable = map[string]string{
@@ -202,13 +219,20 @@ func DroppedFromMiddle(short, long string) bool {
 
 // Distance is the edit distance with a swap counting as one edit, capped: anything past limit comes back as limit+1.
 func Distance(a, b string, limit int) int {
-	ra, rb := []rune(a), []rune(b)
-	if d := len(ra) - len(rb); d > limit || -d > limit {
+	// a pair too far apart in length is told by counting, without decoding either
+	if d := Letters(a) - Letters(b); d > limit || -d > limit {
 		return limit + 1
 	}
-	prev2 := make([]int, len(rb)+1)
-	prev := make([]int, len(rb)+1)
-	cur := make([]int, len(rb)+1)
+	ra, rb := []rune(a), []rune(b)
+
+	// three rows of the table, on the stack for a name of ordinary length: the audits ask this of every pair of names
+	var small [3 * 64]int
+	rows := small[:]
+	n := len(rb) + 1
+	if 3*n > len(small) {
+		rows = make([]int, 3*n)
+	}
+	prev2, prev, cur := rows[:n], rows[n:2*n], rows[2*n:3*n]
 	for j := range prev {
 		prev[j] = j
 	}

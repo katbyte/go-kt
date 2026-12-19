@@ -3,6 +3,7 @@ package outside
 import (
 	"strings"
 	"testing"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -53,6 +54,21 @@ func TestTextTakesOutWhatDoesNotShow(t *testing.T) {
 	if got := Text("a\xffb", 0); got != "a\ufffdb" || !utf8.ValidString(got) {
 		t.Errorf("bytes that are no text = %q", got)
 	}
+	if got := Text("a\ufffdb", 0); got != "a\ufffdb" {
+		t.Errorf("the mark for bytes that are no text = %q", got)
+	}
+}
+
+// The shortcut for ASCII hides what the tables would, and no more.
+func TestHiddenASCIIMatchesTheTables(t *testing.T) {
+	t.Parallel()
+
+	for r := range rune(utf8.RuneSelf) {
+		tables := unicode.Is(unicode.Cc, r) || unicode.Is(unicode.Cf, r) && !unicode.Is(unicode.Prepended_Concatenation_Mark, r) || unicode.Is(unicode.Variation_Selector, r) || unicode.Is(unicode.Other_Default_Ignorable_Code_Point, r)
+		if hidden(r) != tables {
+			t.Errorf("hidden(%U) = %v, the tables say %v", r, hidden(r), tables)
+		}
+	}
 }
 
 // Text is cut to the length asked for, counted in characters as they are
@@ -77,6 +93,7 @@ func TestTextIsCutToALength(t *testing.T) {
 		{"a\u200bb\u200bc\u200bd", 4, "abcd"}, // what is taken out counts for nothing
 		{"a\u200bb\u200bc\u200bde", 4, "abc\u2026"},
 		{"ab\ncd", 5, "ab cd"},
+		{"a\xffbcde", 4, "a\ufffdb\u2026"}, // a byte that is not text counts as the one character it comes out as
 	} {
 		if got := Text(tc.in, tc.limit); got != tc.want {
 			t.Errorf("Text(%q, %d) = %q, want %q", tc.in, tc.limit, got, tc.want)

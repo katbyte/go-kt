@@ -1,3 +1,7 @@
+## Unreleased
+
+- **Cleaning MCP answers, folding names and finding typos are several times faster and use far less memory.**
+
 ## v0.9.3 (2026-12-12)
 
 - **The licence is now AGPL-3.0.** Anyone who runs a changed copy for others over a network must share their changes.
