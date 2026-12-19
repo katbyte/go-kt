@@ -1,7 +1,8 @@
 ## Unreleased
 
+- **The debug log says more.** A wrong or missing answer length, a tool built on first call, and what cleaning changed.
 - **An MCP server can hold far less memory until its tools are used.** `Config.SchemasOnFirstCall` turns it on; make the server with `server.FixedTools()`.
-- **`Fetch` reads an answer in less than half the memory,** when the server says how long it is.
+- **`Fetch` reads an answer in less than half the memory,** when the server says how long it is. `Options.IgnoreLength` turns it off.
 - **An MCP server gives back unneeded memory after 30 quiet seconds.** `Config.FreeMemoryAfter` sets the wait; below 0 turns it off.
 - **Cleaning MCP answers, folding names and finding typos are several times faster and use far less memory.**
 - **A metrics page is written about a third faster,** and an audit's name and space checks use far less memory.

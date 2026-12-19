@@ -26,6 +26,7 @@ import (
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/sirupsen/logrus"
 
 	"github.com/katbyte/go-kt/clog"
 	"github.com/katbyte/go-kt/httpc"
@@ -171,6 +172,8 @@ type Registry struct {
 	answers map[string]bool
 	// quiet hands memory back once no tool has run for a while
 	quiet *quiet
+	// debug takes the debug lines in place of the shared log, for a test to read them
+	debug func(format string, args ...any)
 }
 
 // New makes an empty registry.
@@ -213,7 +216,7 @@ func Add[In, Out any](r *Registry, kind Kind, t *mcp.Tool, h mcp.ToolHandlerFor[
 
 		answer := reflect.ValueOf(&out).Elem()
 		emptyNils(answer)
-		r.cleanAnswer(res, answer)
+		r.cleanAnswer(t.Name, res, answer)
 
 		return res, out, nil
 	}
@@ -362,19 +365,53 @@ func (r *Registry) unused(names []string) []string {
 
 // cleanAnswer cleans a tool's answer in place as the Config asks: every piece of text (CleanAnswers), and the addresses under the named fields
 // (BlankAddresses).
-func (r *Registry) cleanAnswer(res *mcp.CallToolResult, answer reflect.Value) {
+func (r *Registry) cleanAnswer(name string, res *mcp.CallToolResult, answer reflect.Value) {
 	if r.cfg.CleanAnswers <= 0 && len(r.quoted) == 0 {
 		return
 	}
 
+	// only while someone is looking is what cleaning changed counted, to say which tool's answers arrive with what should not reach a model
+	text, debugf := r.cleaned, r.debugf()
+	var cut, changed int
+	if debugf != nil {
+		text = func(s string) string {
+			out := r.cleaned(s)
+			switch {
+			case out == s:
+			case strings.HasSuffix(out, "…") && utf8.RuneCountInString(out) == r.cfg.CleanAnswers:
+				cut++
+			default:
+				changed++
+			}
+
+			return out
+		}
+	}
+
 	if res != nil {
 		for _, c := range res.Content {
-			if text, ok := c.(*mcp.TextContent); ok {
-				text.Text = r.cleaned(text.Text)
+			if content, ok := c.(*mcp.TextContent); ok {
+				content.Text = text(content.Text)
 			}
 		}
 	}
-	r.clean(answer, r.cleaned)
+	r.clean(answer, text)
+
+	if cut+changed > 0 {
+		debugf("%s answer, by piece of text: %d cut short, %d cleaned of what does not show", name, cut, changed)
+	}
+}
+
+// debugf is where a line for someone looking into the server goes, or nil when no one is: the shared log once it shows debug lines.
+func (r *Registry) debugf() func(format string, args ...any) {
+	switch {
+	case r.debug != nil:
+		return r.debug
+	case clog.Log.IsLevelEnabled(logrus.DebugLevel):
+		return clog.Log.Debugf
+	}
+
+	return nil
 }
 
 // cleaned is a piece of text cleaned when CleanAnswers asks, else as it was.
@@ -741,7 +778,14 @@ func (r *Registry) calls(server *mcp.Server, tools map[string]pending, first map
 
 			// a tool listed by the text of its schemas is made whole the first time it is called, and stays so
 			if f := first[p.name]; f != nil {
-				f.once.Do(func() { f.err = built(p, server) })
+				f.once.Do(func() {
+					start := time.Now()
+					f.err = built(p, server)
+
+					if debugf := r.debugf(); debugf != nil && f.err == nil {
+						debugf("%s was called for the first time: building its schemas took %s", p.name, time.Since(start).Round(time.Microsecond))
+					}
+				})
 				if f.err != nil {
 					r.logError("the schemas of a tool could not be built: %v", f.err)
 

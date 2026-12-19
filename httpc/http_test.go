@@ -1,6 +1,7 @@
 package httpc
 
 import (
+	"compress/gzip"
 	"context"
 	"errors"
 	"fmt"
@@ -914,10 +915,26 @@ func TestFetchReadsWhatCame(t *testing.T) {
 				t.Fatal(err)
 			}
 
+			log := &recorder{}
 			o := atOnce()
-			o.Base = said{whole, length}
+			o.Base, o.Log = said{whole, length}, log
 			if _, body, err := New(o).Fetch(req, 1<<20); err != nil || string(body) != whole { //nolint:bodyclose // Fetch hands the body back read and closed
 				t.Errorf("Fetch = %q (%v), want the answer as it came", body, err)
+			}
+
+			// a length that was wrong is said in the log, with both numbers; a right one, or none on a small answer, is not
+			want := ""
+			if length >= 0 && length != int64(len(whole)) {
+				want = fmt.Sprintf("DEBUG test answer said it was %d bytes and %d came", length, len(whole))
+			}
+			if got := strings.TrimSpace(log.text()); got != want {
+				t.Errorf("logged %q, want %q", got, want)
+			}
+
+			// told not to go by the length, the answer is the same
+			o.IgnoreLength = true
+			if _, body, err := New(o).Fetch(req, 1<<20); err != nil || string(body) != whole { //nolint:bodyclose // Fetch hands the body back read and closed
+				t.Errorf("ignoring its length Fetch = %q (%v), want the answer as it came", body, err)
 			}
 
 			// a limit holds for what came, not for what was said
@@ -925,5 +942,57 @@ func TestFetchReadsWhatCame(t *testing.T) {
 				t.Errorf("under a limit one byte short Fetch = %v, want it refused", err)
 			}
 		})
+	}
+}
+
+// A large answer that states no length is said in the log, since reading it took twice its size; one that states its length is not.
+func TestFetchSaysALargeAnswerStatedNoLength(t *testing.T) {
+	t.Parallel()
+
+	large := strings.Repeat("a", largeAnswer)
+	for length, want := range map[int64]string{-1: fmt.Sprintf("DEBUG test answer of %d bytes stated no length: reading it took about twice its size", len(large)), int64(len(large)): ""} {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://service.invalid/", http.NoBody)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		log := &recorder{}
+		o := atOnce()
+		o.Base, o.Log = said{large, length}, log
+		if _, body, err := New(o).Fetch(req, 8<<20); err != nil || len(body) != len(large) { //nolint:bodyclose // Fetch hands the body back read and closed
+			t.Fatalf("Fetch = %d bytes (%v), want all %d", len(body), err, len(large))
+		}
+		if got := strings.TrimSpace(log.text()); got != want {
+			t.Errorf("an answer that says it is %d bytes logged %q, want %q", length, got, want)
+		}
+	}
+}
+
+// A real server that compresses its answer states no length for it, and the log says that is why.
+func TestFetchSaysALargeAnswerWasCompressed(t *testing.T) {
+	t.Parallel()
+
+	large := strings.Repeat("a", largeAnswer)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Encoding", "gzip")
+		packed := gzip.NewWriter(w)
+		_, _ = packed.Write([]byte(large))
+		_ = packed.Close()
+	}))
+	t.Cleanup(srv.Close)
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL, http.NoBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	log := &recorder{}
+	o := atOnce()
+	o.Log = log
+	if _, body, err := New(o).Fetch(req, 8<<20); err != nil || body == nil || string(body) != large { //nolint:bodyclose // Fetch hands the body back read and closed
+		t.Fatalf("Fetch = %d bytes (%v), want all %d", len(body), err, len(large))
+	}
+	if got, want := log.text(), fmt.Sprintf("test answer of %d bytes was sent compressed and so stated no length", len(large)); !strings.Contains(got, want) {
+		t.Errorf("logged %q, want it to say %q", got, want)
 	}
 }

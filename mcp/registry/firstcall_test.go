@@ -3,6 +3,8 @@ package registry
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -207,5 +209,57 @@ func TestCheckSchemas(t *testing.T) {
 	}
 	if n := logged.Load(); n != 2 {
 		t.Errorf("the fault was logged %d times, want once a call", n)
+	}
+}
+
+// lines is somewhere for a registry's debug lines to go, for a test to read.
+type lines struct {
+	mu   sync.Mutex
+	said []string
+}
+
+func (l *lines) add(format string, args ...any) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	l.said = append(l.said, fmt.Sprintf(format, args...))
+}
+
+func (l *lines) all() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	return strings.Join(l.said, "\n")
+}
+
+// To someone looking, a registry says when a tool was built on its first call, once, and what cleaning changed in an answer, each time.
+func TestDebugLines(t *testing.T) {
+	t.Parallel()
+
+	var called atomic.Int32
+	var log lines
+	r := shelves(Config{SchemasOnFirstCall: true, CleanAnswers: 20}, &called)
+	r.debug = log.add
+	cs, _ := served(t, r)
+
+	for _, name := range []string{"top", "a name that runs on well past what an answer is cut to"} {
+		if res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "shelf_get", Arguments: map[string]any{"name": name}}); err != nil || res.IsError {
+			t.Fatalf("shelf_get: %v %q", err, said(res))
+		}
+	}
+	// an answer with nothing to clean says nothing
+	if res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "shelf_set", Arguments: map[string]any{"name": "top"}}); err != nil || res.IsError {
+		t.Fatalf("shelf_set: %v %q", err, said(res))
+	}
+
+	got := regexp.MustCompile(`took \S+`).ReplaceAllString(log.all(), "took a while")
+	want := strings.Join([]string{
+		"shelf_get was called for the first time: building its schemas took a while",
+		"shelf_get answer, by piece of text: 0 cut short, 1 cleaned of what does not show",
+		"shelf_get answer, by piece of text: 1 cut short, 0 cleaned of what does not show",
+		"shelf_set was called for the first time: building its schemas took a while",
+	}, "\n")
+	if got != want {
+		t.Errorf("the debug lines were:\n%s\nwant:\n%s", got, want)
 	}
 }
