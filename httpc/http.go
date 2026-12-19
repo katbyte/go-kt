@@ -55,9 +55,9 @@ type Options struct {
 	TraceBody int
 	// Base is what sends the requests, under the retries and the trace; nil is NewBaseTransport. A test or a proxy hands in its own.
 	Base http.RoundTripper
-	// IgnoreLength has Fetch read every answer as it comes, whatever length it states: for an API that states them wrong, which Fetch says in the log
+	// IgnoreAnswerLength has Fetch read every answer as it comes, whatever length it states: for an API that states them wrong, which Fetch says in the log
 	// when it meets one. An answer is otherwise read into one piece of the length it states, at half the memory.
-	IgnoreLength bool
+	IgnoreAnswerLength bool
 }
 
 // Retry is when a request is sent again and how long after. The zero value is three tries, a second then two apart, for a 502, 503 or 504 and for a
@@ -194,7 +194,7 @@ func (c *Client) Fetch(req *http.Request, limit int64) (*http.Response, []byte, 
 		}
 
 		read := sized
-		if c.o.IgnoreLength {
+		if c.o.IgnoreAnswerLength {
 			read = gathered
 		}
 		body, err := read(resp, limit)
@@ -276,7 +276,7 @@ func sized(resp *http.Response, limit int64) ([]byte, error) {
 // largeAnswer is the size from which an answer that stated no length is worth a line in the log.
 const largeAnswer = 1 << 20
 
-// noteLength logs an answer that was not the length it said, and a large one that said none. The first is an API to set IgnoreLength for; the second
+// noteLength logs an answer that was not the length it said, and a large one that said none. The first is an API to set IgnoreAnswerLength for; the second
 // was read at about twice its size, and shows whether a server's answers gain from stating one.
 func (c *Client) noteLength(resp *http.Response, came int) {
 	switch stated := resp.ContentLength; {

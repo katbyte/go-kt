@@ -932,7 +932,7 @@ func TestFetchReadsWhatCame(t *testing.T) {
 			}
 
 			// told not to go by the length, the answer is the same
-			o.IgnoreLength = true
+			o.IgnoreAnswerLength = true
 			if _, body, err := New(o).Fetch(req, 1<<20); err != nil || string(body) != whole { //nolint:bodyclose // Fetch hands the body back read and closed
 				t.Errorf("ignoring its length Fetch = %q (%v), want the answer as it came", body, err)
 			}
