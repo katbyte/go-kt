@@ -1,4 +1,4 @@
-## Unreleased
+## v0.9.4 (2026-12-19)
 
 - **The debug log says more.** A wrong or missing answer length, a tool built on first call, and what cleaning changed.
 - **An MCP server can hold far less memory until its tools are used.** `Config.SchemasOnFirstCall` turns it on; make the server with `server.FixedTools()`.
