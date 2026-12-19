@@ -12,6 +12,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"reflect"
@@ -23,6 +24,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/katbyte/go-kt/clog"
@@ -108,6 +110,11 @@ type Config struct {
 	// FreeMemoryAfter is how long no tool has run before the server hands the memory it no longer needs back to the operating system: after a large
 	// answer Go otherwise keeps it for minutes. 0 is DefaultFreeMemoryAfter; less than 0 never hands it back early.
 	FreeMemoryAfter time.Duration
+	// SchemasOnFirstCall lists each tool by the text of its schemas and builds what checks its arguments and answers only when the tool is first
+	// called: a server holds a fraction of the memory until then, and a client sees no difference. The server must be made with
+	// server.FixedTools as its Capabilities, or each first call tells every client the tool list changed. A schema with a fault that only building
+	// finds then fails that first call and not the start, so a server's test calls CheckSchemas.
+	SchemasOnFirstCall bool
 }
 
 // Selection is what one session asks for.
@@ -148,6 +155,8 @@ type pending struct {
 	looseAnswered map[string]bool
 	looseInput    bool
 	register      func(*mcp.Server)
+	// listed is the tool as a listing shows it, its schemas as text
+	listed func() (*mcp.Tool, error)
 }
 
 // Registry collects an application's tools before any is registered, so a selection is checked against all of them: a pattern that names no tool is
@@ -225,7 +234,44 @@ func Add[In, Out any](r *Registry, kind Kind, t *mcp.Tool, h mcp.ToolHandlerFor[
 		looseAnswered: looseAnswered,
 		looseInput:    freeForm(reflect.TypeFor[In]()),
 		register:      func(server *mcp.Server) { mcp.AddTool(server, t, wrapped) },
+		listed: func() (*mcp.Tool, error) {
+			in, err := schemaText[In](t.InputSchema)
+			if err != nil {
+				return nil, fmt.Errorf("the input schema of %s: %w", t.Name, err)
+			}
+			out, err := schemaText[Out](t.OutputSchema)
+			if err != nil {
+				return nil, fmt.Errorf("the output schema of %s: %w", t.Name, err)
+			}
+
+			listed := *t
+			listed.InputSchema, listed.OutputSchema = in, out
+
+			return &listed, nil
+		},
 	})
+}
+
+// schemaText is the schema the SDK would work out for a type, as text: the given one when the application set its own, and none for an untyped value.
+func schemaText[T any](given any) (any, error) {
+	t := reflect.TypeFor[T]()
+	if given != nil || t == reflect.TypeFor[any]() {
+		return given, nil
+	}
+	if t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+
+	schema, err := jsonschema.ForType(t, &jsonschema.ForOptions{})
+	if err != nil {
+		return nil, err
+	}
+	text, err := json.Marshal(schema)
+	if err != nil {
+		return nil, err
+	}
+
+	return json.RawMessage(text), nil
 }
 
 // freeForm reports whether a type carries names of someone else's choosing: a map, an untyped value, or a list of either.
@@ -629,16 +675,31 @@ func (r *Registry) Register(server *mcp.Server, sel Selection) ([]string, error)
 
 	var registered []string
 	tools := map[string]pending{}
+	first := map[string]*firstCall{}
 	for _, p := range r.pending {
 		if !keep[p.name] {
 			continue
 		}
-		p.register(server)
+
+		if r.cfg.SchemasOnFirstCall {
+			listed, err := p.listed()
+			if err != nil {
+				return nil, err
+			}
+			// what stands in until the first call, which swaps the whole tool in before the call reaches it (calls)
+			server.AddTool(listed, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+				return nil, fmt.Errorf("%s was called before it was made ready", p.name)
+			})
+			first[p.name] = new(firstCall)
+		} else {
+			p.register(server)
+		}
+
 		registered = append(registered, p.name)
 		tools[p.name] = p
 	}
 	slices.Sort(registered)
-	server.AddReceivingMiddleware(r.calls(tools))
+	server.AddReceivingMiddleware(r.calls(server, tools, first))
 
 	return registered, nil
 }
@@ -662,7 +723,7 @@ const (
 
 // calls stands between a client and every call, the one place that sees a call refused before the tool ran and every failure whoever worded it. It
 // names the arguments a tool takes to a caller who sent a wrong one, blanks addresses in a failure (hideAddresses), and writes the line for a write.
-func (r *Registry) calls(tools map[string]pending) mcp.Middleware {
+func (r *Registry) calls(server *mcp.Server, tools map[string]pending, first map[string]*firstCall) mcp.Middleware {
 	return func(next mcp.MethodHandler) mcp.MethodHandler {
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
 			call, ok := req.(*mcp.CallToolRequest)
@@ -676,6 +737,16 @@ func (r *Registry) calls(tools map[string]pending) mcp.Middleware {
 			p, known := tools[call.Params.Name]
 			if !known {
 				return next(ctx, method, req)
+			}
+
+			// a tool listed by the text of its schemas is made whole the first time it is called, and stays so
+			if f := first[p.name]; f != nil {
+				f.once.Do(func() { f.err = built(p, server) })
+				if f.err != nil {
+					r.logError("the schemas of a tool could not be built: %v", f.err)
+
+					return nil, fmt.Errorf("the schemas of a tool could not be built: %w", f.err)
+				}
 			}
 
 			result, err := next(ctx, method, req)
@@ -905,6 +976,38 @@ func (r *Registry) logWrite(p pending, arguments json.RawMessage, outcome string
 		return
 	}
 	log("%s %s %s %s", p.kind, p.name, outcome, sent)
+}
+
+// firstCall is the making whole of one tool listed by the text of its schemas, done once, and what went wrong if it could not be.
+type firstCall struct {
+	once sync.Once
+	err  error
+}
+
+// CheckSchemas builds every tool whole, as its first call would under SchemasOnFirstCall, and says which could not be: for a server's test, so a
+// schema that only building faults fails there and not on a caller.
+func (r *Registry) CheckSchemas() error {
+	scratch := mcp.NewServer(&mcp.Implementation{Name: "check", Version: "0"}, nil)
+
+	faults := make([]error, 0, len(r.pending))
+	for _, p := range r.pending {
+		faults = append(faults, built(p, scratch))
+	}
+
+	return errors.Join(faults...)
+}
+
+// built registers one tool whole, and gives what the SDK refused it with as an error: it panics.
+func built(p pending, server *mcp.Server) (err error) {
+	defer func() {
+		if refused := recover(); refused != nil {
+			err = fmt.Errorf("%s: %v", p.name, refused)
+		}
+	}()
+
+	p.register(server)
+
+	return nil
 }
 
 // Describe lists what a selection would register without registering it, by the same choice Register makes, so help cannot drift from service.
