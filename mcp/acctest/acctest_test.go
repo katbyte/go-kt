@@ -157,6 +157,42 @@ func TestNumbersArePlain(t *testing.T) {
 	}
 }
 
+// An answer that is not what its tool says it answers fails the call, as a client checking it would: a server made with mcp/registry does not check
+// its own.
+func TestAnswersAreChecked(t *testing.T) {
+	t.Parallel()
+
+	srv := mcp.NewServer(&mcp.Implementation{Name: "t", Version: "0"}, nil)
+	takes, says := json.RawMessage(`{"type":"object"}`), json.RawMessage(`{"type":"object","properties":{"count":{"type":"integer"}},"required":["count"]}`)
+	answers := func(answer string) mcp.ToolHandler {
+		return func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			return &mcp.CallToolResult{StructuredContent: json.RawMessage(answer), Content: []mcp.Content{&mcp.TextContent{Text: answer}}}, nil
+		}
+	}
+	srv.AddTool(&mcp.Tool{Name: "count", InputSchema: takes, OutputSchema: says}, answers(`{"count":3}`))
+	srv.AddTool(&mcp.Tool{Name: "miscount", InputSchema: takes, OutputSchema: says}, answers(`{"count":"three"}`))
+	srv.AddTool(&mcp.Tool{Name: "unsaid", InputSchema: takes}, answers(`{"anything":true}`))
+
+	s, err := Connect(context.WithoutCancel(t.Context()), srv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Session.Close() })
+
+	if got := s.Call(t, "count", nil); got["count"] != 3.0 {
+		t.Errorf("count = %v", got)
+	}
+	if got := s.Call(t, "unsaid", nil); !IsBool(got["anything"], true) {
+		t.Errorf("a tool that says nothing of its answer = %v", got)
+	}
+	if _, err := s.Invoke("miscount", nil); err == nil || !strings.Contains(err.Error(), "miscount answered what it does not say it answers") {
+		t.Errorf("miscount = %v, want a failure saying its answer is not what it says", err)
+	}
+	if c := s.Calls("miscount"); c != (Calls{Failed: 1}) {
+		t.Errorf("miscount's calls = %+v", c)
+	}
+}
+
 // A suite whose server is not there skips the test rather than failing it.
 func TestNotReadySkips(t *testing.T) {
 	t.Parallel()

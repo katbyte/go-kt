@@ -157,8 +157,9 @@ type pending struct {
 	looseAnswered map[string]bool
 	looseInput    bool
 	register      func(*mcp.Server)
-	// listed is the tool as a listing shows it, its schemas as text
+	// listed is the tool as a listing shows it, its schemas as text, and answer the description of its answer alone, nil for a tool with none
 	listed func() (*mcp.Tool, error)
+	answer func() (any, error)
 }
 
 // Registry collects an application's tools before any is registered, so a selection is checked against all of them: a pattern that names no tool is
@@ -192,7 +193,8 @@ func New(cfg Config) *Registry {
 
 // Add queues a typed tool with its annotations set from its kind and hints, and wraps it: a panic becomes a tool error, an empty list or map goes out
 // as [] or {} rather than null, and the answer is cleaned as the Config asks. A tool whose input is any takes no arguments and now says so in its
-// schema, where the SDK's would accept anything.
+// schema, where the SDK's would accept anything. The SDK is not told what the tool answers, or it checks every answer against that, which took more
+// memory and time than the answer: the answer is made from the very type the description is, and a server's tests check it (acctest).
 func Add[In, Out any](r *Registry, kind Kind, t *mcp.Tool, h mcp.ToolHandlerFor[In, Out]) {
 	hints := r.cfg.Hints[t.Name]
 	openWorld := hints.SendsOut || hints.Installs
@@ -222,6 +224,16 @@ func Add[In, Out any](r *Registry, kind Kind, t *mcp.Tool, h mcp.ToolHandlerFor[
 		return res, out, nil
 	}
 
+	// what the SDK is given: the tool less its answer's description, which each listing has put back (calls), and the answer as a plain value
+	unchecked := *t
+	unchecked.OutputSchema = nil
+	plain := func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, any, error) {
+		res, out, err := wrapped(ctx, req, in)
+
+		return res, answerOf(out), err
+	}
+	answer := func() (any, error) { return schemaText[Out](t.OutputSchema) }
+
 	loose := looseNames(reflect.TypeFor[In](), map[string]bool{}, map[reflect.Type]bool{})
 	looseAnswered := maps.Clone(loose)
 	for _, name := range r.cfg.ShownArguments[t.Name] {
@@ -237,13 +249,13 @@ func Add[In, Out any](r *Registry, kind Kind, t *mcp.Tool, h mcp.ToolHandlerFor[
 		loose:         loose,
 		looseAnswered: looseAnswered,
 		looseInput:    freeForm(reflect.TypeFor[In]()),
-		register:      func(server *mcp.Server) { mcp.AddTool(server, t, wrapped) },
+		register:      func(server *mcp.Server) { mcp.AddTool(server, &unchecked, plain) },
 		listed: func() (*mcp.Tool, error) {
 			in, err := schemaText[In](t.InputSchema)
 			if err != nil {
 				return nil, fmt.Errorf("the input schema of %s: %w", t.Name, err)
 			}
-			out, err := schemaText[Out](t.OutputSchema)
+			out, err := answer()
 			if err != nil {
 				return nil, fmt.Errorf("the output schema of %s: %w", t.Name, err)
 			}
@@ -253,7 +265,43 @@ func Add[In, Out any](r *Registry, kind Kind, t *mcp.Tool, h mcp.ToolHandlerFor[
 
 			return &listed, nil
 		},
+		answer: answer,
 	})
+}
+
+// answerOf is an answer as the SDK sends it: a nil pointer as the empty value it points to, as the SDK did for a typed answer, and not null.
+func answerOf[Out any](out Out) any {
+	v := reflect.ValueOf(&out).Elem()
+	if v.Kind() == reflect.Pointer && v.IsNil() {
+		empty := reflect.New(v.Type().Elem())
+		emptyNils(empty)
+
+		return empty.Interface()
+	}
+
+	return out
+}
+
+// answerFault is what is wrong with the description of a tool's answer, nil when nothing is: the SDK found it when it was given the description,
+// and is not now.
+func answerFault(name string, answer any) error {
+	if answer == nil {
+		return nil
+	}
+
+	text, err := json.Marshal(answer)
+	if err != nil {
+		return fmt.Errorf("the output schema of %s: %w", name, err)
+	}
+	var schema jsonschema.Schema
+	if err := json.Unmarshal(text, &schema); err != nil {
+		return fmt.Errorf("the output schema of %s: %w", name, err)
+	}
+	if _, err := schema.Resolve(&jsonschema.ResolveOptions{ValidateDefaults: true}); err != nil {
+		return fmt.Errorf("the output schema of %s: %w", name, err)
+	}
+
+	return nil
 }
 
 // schemaText is the schema the SDK would work out for a type, as text: the given one when the application set its own, and none for an untyped value.
@@ -714,6 +762,7 @@ func (r *Registry) Register(server *mcp.Server, sel Selection) ([]string, error)
 	var registered []string
 	tools := map[string]pending{}
 	first := map[string]*firstCall{}
+	answers := map[string]any{}
 	for _, p := range r.pending {
 		if !keep[p.name] {
 			continue
@@ -729,15 +778,24 @@ func (r *Registry) Register(server *mcp.Server, sel Selection) ([]string, error)
 				return nil, fmt.Errorf("%s was called before it was made ready", p.name)
 			})
 			first[p.name] = new(firstCall)
+			answers[p.name] = listed.OutputSchema
 		} else {
+			answer, err := p.answer()
+			if err != nil {
+				return nil, fmt.Errorf("the output schema of %s: %w", p.name, err)
+			}
+			if err := answerFault(p.name, answer); err != nil {
+				return nil, err
+			}
 			p.register(server)
+			answers[p.name] = answer
 		}
 
 		registered = append(registered, p.name)
 		tools[p.name] = p
 	}
 	slices.Sort(registered)
-	server.AddReceivingMiddleware(r.calls(server, tools, first))
+	server.AddReceivingMiddleware(r.calls(server, tools, first, answers))
 
 	// starting up leaves memory to hand back too, whether or not a client ever asks anything
 	r.quiet.started()
@@ -765,7 +823,8 @@ const (
 
 // calls stands between a client and every call, the one place that sees a call refused before the tool ran and every failure whoever worded it. It
 // names the arguments a tool takes to a caller who sent a wrong one, blanks addresses in a failure (hideAddresses), and writes the line for a write.
-func (r *Registry) calls(server *mcp.Server, tools map[string]pending, first map[string]*firstCall) mcp.Middleware {
+// It puts what each tool answers, which the SDK was not told (Add), into every listing of the tools.
+func (r *Registry) calls(server *mcp.Server, tools map[string]pending, first map[string]*firstCall, answers map[string]any) mcp.Middleware {
 	return func(next mcp.MethodHandler) mcp.MethodHandler {
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
 			// whatever a client asks ends the quiet, not a tool call alone: starting up and listing the tools leave memory to hand back too. A ping
@@ -773,6 +832,15 @@ func (r *Registry) calls(server *mcp.Server, tools map[string]pending, first map
 			if method != "ping" {
 				r.quiet.started()
 				defer r.quiet.ended()
+			}
+
+			if method == "tools/list" {
+				result, err := next(ctx, method, req)
+				if list, listed := result.(*mcp.ListToolsResult); listed && err == nil {
+					describeAnswers(list, answers)
+				}
+
+				return result, err
 			}
 
 			call, ok := req.(*mcp.CallToolRequest)
@@ -821,6 +889,20 @@ func (r *Registry) calls(server *mcp.Server, tools map[string]pending, first map
 
 			return result, err
 		}
+	}
+}
+
+// describeAnswers puts each tool's answer description into a listing that lacks it. The SDK's own tools are shared with every listing, so a tool is
+// copied before it is changed.
+func describeAnswers(list *mcp.ListToolsResult, answers map[string]any) {
+	for i, tool := range list.Tools {
+		if tool == nil || tool.OutputSchema != nil || answers[tool.Name] == nil {
+			continue
+		}
+
+		described := *tool
+		described.OutputSchema = answers[tool.Name]
+		list.Tools[i] = &described
 	}
 }
 
@@ -1037,14 +1119,22 @@ type firstCall struct {
 	err  error
 }
 
-// CheckSchemas builds every tool whole, as its first call would under SchemasOnFirstCall, and says which could not be: for a server's test, so a
-// schema that only building faults fails there and not on a caller.
+// CheckSchemas builds every tool whole, as its first call would under SchemasOnFirstCall, checks what each says it answers, and says which could
+// not be: for a server's test, so a schema that only building faults fails there and not on a caller.
 func (r *Registry) CheckSchemas() error {
 	scratch := mcp.NewServer(&mcp.Implementation{Name: "check", Version: "0"}, nil)
 
-	faults := make([]error, 0, len(r.pending))
+	faults := make([]error, 0, 2*len(r.pending))
 	for _, p := range r.pending {
 		faults = append(faults, built(p, scratch))
+
+		answer, err := p.answer()
+		if err != nil {
+			faults = append(faults, fmt.Errorf("the output schema of %s: %w", p.name, err))
+
+			continue
+		}
+		faults = append(faults, answerFault(p.name, answer))
 	}
 
 	return errors.Join(faults...)

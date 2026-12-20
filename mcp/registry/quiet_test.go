@@ -144,7 +144,7 @@ func TestAPingDoesNotStartTheWait(t *testing.T) {
 	q := &quiet{after: time.Hour}
 	r := New(Config{FreeMemoryAfter: -1})
 	r.quiet = q
-	handle := r.calls(nil, nil, nil)(func(context.Context, string, mcp.Request) (mcp.Result, error) { return nil, nil }) //nolint:nilnil // a method with nothing to answer
+	handle := r.calls(nil, nil, nil, nil)(func(context.Context, string, mcp.Request) (mcp.Result, error) { return nil, nil }) //nolint:nilnil // a method with nothing to answer
 
 	if _, err := handle(t.Context(), "ping", nil); err != nil {
 		t.Fatal(err)
