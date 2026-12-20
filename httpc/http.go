@@ -7,6 +7,7 @@ package httpc
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -55,6 +56,9 @@ type Options struct {
 	TraceBody int
 	// Base is what sends the requests, under the retries and the trace; nil is NewBaseTransport. A test or a proxy hands in its own.
 	Base http.RoundTripper
+	// TLS is how NewBaseTransport checks a server's certificate, made by Certificate.TLS for one pinned by its fingerprint; nil is Go's own. With a
+	// Base of the caller's own it is not used: the certificate settings are then the caller's.
+	TLS *tls.Config
 	// IgnoreAnswerLength has Fetch read every answer as it comes, whatever length it states: for an API that states them wrong, which Fetch says in the log
 	// when it meets one. An answer is otherwise read into one piece of the length it states, at half the memory.
 	IgnoreAnswerLength bool
@@ -384,7 +388,7 @@ func size(n int64) string {
 }
 
 // NewBaseTransport is the default transport with timeouts so a stalled server fails fast: ten seconds to connect, ten for TLS, HeaderWait to start
-// answering. Exported for a caller that must build its own client.
+// answering. The server's certificate is checked as Options.TLS says. Exported for a caller that must build its own client.
 func NewBaseTransport(o Options) http.RoundTripper {
 	t, ok := http.DefaultTransport.(*http.Transport)
 	if !ok {
@@ -397,6 +401,9 @@ func NewBaseTransport(o Options) http.RoundTripper {
 	c.ResponseHeaderTimeout = o.HeaderWait
 	if o.HeaderWait == 0 {
 		c.ResponseHeaderTimeout = DefaultHeaderWait
+	}
+	if o.TLS != nil {
+		c.TLSClientConfig = o.TLS
 	}
 
 	return c

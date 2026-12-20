@@ -1,3 +1,7 @@
+## Unreleased
+
+- **A client can trust a server by its certificate's fingerprint,** as Proxmox shows it. `httpc.Certificate` makes the setting for `Options.TLS`.
+
 ## v0.9.6 (2026-12-19)
 
 - **A suite can drive a server that is already running,** such as a built binary over stdio. `acctest.Over` takes its session.
