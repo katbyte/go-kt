@@ -1,3 +1,7 @@
+## Unreleased
+
+- **A page asked for past the end of a list holds no rows.** Some servers answered their last page again.
+
 ## v0.9.7 (2026-12-19)
 
 - **A client can trust a server by its certificate's fingerprint,** as Proxmox shows it. `httpc.Certificate` makes the setting for `Options.TLS`.

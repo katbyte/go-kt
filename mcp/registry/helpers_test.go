@@ -125,6 +125,14 @@ func TestWindow(t *testing.T) {
 		}
 	}
 
+	// a server that answers a page past the end with its last one gives no rows, not that page again
+	last := func(page, size int) ([]int, int, error) { return fetch(min(page, (total+size-1)/size), size) }
+	for _, offset := range []int{25, 33, 40, 1_000_000} {
+		if rows, page, err := registry.Window(registry.PageIn{Limit: 10, Offset: offset}, last); err != nil || len(rows) != 0 || page.NextOffset != 0 || page.Total != total {
+			t.Errorf("offset %d past the end of a server that answers its last page = rows %v, %+v, %v; want none", offset, rows, page, err)
+		}
+	}
+
 	if _, _, err := registry.Window(registry.PageIn{}, func(int, int) ([]int, int, error) { return nil, 0, errors.New("down") }); err == nil {
 		t.Error("a listing that could not be read answered a page")
 	}
