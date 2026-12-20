@@ -1,3 +1,7 @@
+## Unreleased
+
+- **A suite can drive a server that is already running,** such as a built binary over stdio. `acctest.Over` takes its session.
+
 ## v0.9.5 (2026-12-19)
 
 - **An MCP server gives memory back after any quiet spell,** including just after it starts, not only after a tool call.

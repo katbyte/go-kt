@@ -50,7 +50,13 @@ func Connect(ctx context.Context, server *mcp.Server) (*Suite, error) {
 		return nil, err
 	}
 
-	return &Suite{Ctx: ctx, Session: session, Ready: true}, nil
+	return Over(ctx, session), nil
+}
+
+// Over is a suite over a session already connected to a server, such as a built binary over stdio or HTTP, so its calls are read, checked and counted
+// as Connect's are.
+func Over(ctx context.Context, session *mcp.ClientSession) *Suite {
+	return &Suite{Ctx: ctx, Session: session, Ready: true}
 }
 
 // Calls is how a tool's calls went: answered, or failed.

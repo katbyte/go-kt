@@ -193,6 +193,36 @@ func TestAnswersAreChecked(t *testing.T) {
 	}
 }
 
+// A suite over a session connected some other way, as to a built binary, calls and counts as one from Connect does.
+func TestOver(t *testing.T) {
+	t.Parallel()
+
+	srv := mcp.NewServer(&mcp.Implementation{Name: "t", Version: "0"}, nil)
+	type out struct {
+		Greeting string `json:"greeting"`
+	}
+	mcp.AddTool(srv, &mcp.Tool{Name: "greet"}, func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, out, error) {
+		return nil, out{Greeting: "hello"}, nil
+	})
+	st, ct := mcp.NewInMemoryTransports()
+	if _, err := srv.Connect(t.Context(), st, nil); err != nil {
+		t.Fatal(err)
+	}
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "binary", Version: "0"}, nil).Connect(t.Context(), ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cs.Close() })
+
+	s := Over(context.WithoutCancel(t.Context()), cs)
+	if got := s.Call(t, "greet", nil); got["greeting"] != "hello" {
+		t.Errorf("greet = %v", got)
+	}
+	if c := s.Calls("greet"); c != (Calls{Answered: 1}) {
+		t.Errorf("greet's calls = %+v", c)
+	}
+}
+
 // A suite whose server is not there skips the test rather than failing it.
 func TestNotReadySkips(t *testing.T) {
 	t.Parallel()
