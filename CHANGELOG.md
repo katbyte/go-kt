@@ -1,4 +1,4 @@
-## Unreleased
+## v0.9.5 (2026-12-19)
 
 - **An MCP server gives memory back after any quiet spell,** including just after it starts, not only after a tool call.
 - **A large MCP answer takes half the memory and a third less time.** Its fields now come in the order declared, not sorted.
