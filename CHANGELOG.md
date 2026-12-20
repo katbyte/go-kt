@@ -1,4 +1,4 @@
-## Unreleased
+## v0.9.6 (2026-12-19)
 
 - **A suite can drive a server that is already running,** such as a built binary over stdio. `acctest.Over` takes its session.
 - **Building schemas on first call is refused at start without `server.FixedTools()`.** Clients were otherwise told the tool list kept changing.
