@@ -2,6 +2,7 @@
 
 - **A suite can drive a server that is already running,** such as a built binary over stdio. `acctest.Over` takes its session.
 - **Building schemas on first call is refused at start without `server.FixedTools()`.** Clients were otherwise told the tool list kept changing.
+- **A long list can be read a record at a time, never held whole.** `FetchInto` hands the answer over as it arrives.
 
 ## v0.9.5 (2026-12-19)
 

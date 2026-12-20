@@ -160,7 +160,8 @@ func Tries(resp *http.Response) int {
 	return 0
 }
 
-// Client is an http.Client whose requests are retried and traced as its Options say, with Fetch added for an answer read whole.
+// Client is an http.Client whose requests are retried and traced as its Options say, with Fetch added for an answer read whole and FetchInto for one
+// read as it arrives.
 type Client struct {
 	*http.Client
 
@@ -186,7 +187,6 @@ var ErrTooLarge = errors.New("the answer is too large")
 // which a transport cannot do since the body is read after it returns; the usual rules on what may be re-sent, and how often, hold.
 func (c *Client) Fetch(req *http.Request, limit int64) (*http.Response, []byte, error) {
 	req, again := counted(req)
-	tries := c.o.Retry.tries()
 	for {
 		resp, err := c.Do(req)
 		if err != nil {
@@ -201,24 +201,100 @@ func (c *Client) Fetch(req *http.Request, limit int64) (*http.Response, []byte, 
 		_ = resp.Body.Close()
 		if err == nil {
 			if int64(len(body)) > limit {
-				return resp, nil, fmt.Errorf("%w: over %s, more than this client reads", ErrTooLarge, size(limit))
+				return resp, nil, tooLarge(limit)
 			}
 			c.noteLength(resp, len(body))
 
 			return resp, body, nil
 		}
 
-		if again.n >= tries-1 || !retrySafe(req) || !c.o.Retry.failed(err) || req.Context().Err() != nil || !rewind(req) {
-			return resp, nil, tried(fmt.Errorf("reading the answer: %w", err), again.n+1)
-		}
-
-		wait := c.o.Retry.wait(again.n)
-		c.debugf("%s answer stopped part way (try %d of %d), asking again in %s: %v", c.o.Name, again.n+1, tries, wait, err)
-		again.n++
-		if !sleep(req.Context(), wait) {
-			return resp, nil, errors.Join(req.Context().Err(), err)
+		if err := c.askAgain(req, again, err); err != nil {
+			return resp, nil, err
 		}
 	}
+}
+
+// FetchInto sends a request as Fetch does, and hands its answer to read as it arrives rather than whole: a long list can be decoded a record at a
+// time, and its text never held at once. read sees the status and headers first, so it can read an error answer whole to report it. An answer that
+// stops part way is asked for again as Fetch asks, and read is called afresh for it, so it must start over each call. Past limit bytes, counted
+// after any unzipping, the answer is ErrTooLarge. The response comes back closed, with an empty body.
+func (c *Client) FetchInto(req *http.Request, limit int64, read func(resp *http.Response, body io.Reader) error) (*http.Response, error) {
+	req, again := counted(req)
+	for {
+		resp, err := c.Do(req)
+		if err != nil {
+			return nil, err
+		}
+
+		body := &metered{body: resp.Body, limit: limit}
+		err = read(resp, body)
+		_ = resp.Body.Close()
+		resp.Body = http.NoBody
+
+		switch {
+		case body.over:
+			return resp, tooLarge(limit)
+		case body.failed == nil:
+			return resp, err
+		}
+
+		if err := c.askAgain(req, again, body.failed); err != nil {
+			return resp, err
+		}
+	}
+}
+
+// metered is an answer's body as FetchInto hands it on. It refuses what passes the limit, and keeps the body's own failure apart from read's, since
+// only an answer that stopped part way is asked for again.
+type metered struct {
+	body  io.Reader
+	limit int64
+	came  int64
+	// over is an answer past the limit; failed the body's own failure, not its end
+	over   bool
+	failed error
+}
+
+func (m *metered) Read(p []byte) (int, error) {
+	if m.over {
+		return 0, tooLarge(m.limit)
+	}
+
+	n, err := m.body.Read(p)
+	m.came += int64(n)
+	if m.limit < math.MaxInt64 && m.came > m.limit {
+		m.over = true
+
+		return n - int(m.came-m.limit), tooLarge(m.limit)
+	}
+	if err != nil && !errors.Is(err, io.EOF) {
+		m.failed = err
+	}
+
+	return n, err
+}
+
+// tooLarge is the refusal of an answer longer than limit.
+func tooLarge(limit int64) error {
+	return fmt.Errorf("%w: over %s, more than this client reads", ErrTooLarge, size(limit))
+}
+
+// askAgain waits to ask again for an answer that stopped part way, or says why it will not: the usual rules on what may be re-sent, and how often,
+// hold.
+func (c *Client) askAgain(req *http.Request, again *resent, err error) error {
+	tries := c.o.Retry.tries()
+	if again.n >= tries-1 || !retrySafe(req) || !c.o.Retry.failed(err) || req.Context().Err() != nil || !rewind(req) {
+		return tried(fmt.Errorf("reading the answer: %w", err), again.n+1)
+	}
+
+	wait := c.o.Retry.wait(again.n)
+	c.debugf("%s answer stopped part way (try %d of %d), asking again in %s: %v", c.o.Name, again.n+1, tries, wait, err)
+	again.n++
+	if !sleep(req.Context(), wait) {
+		return errors.Join(req.Context().Err(), err)
+	}
+
+	return nil
 }
 
 // gathered is an answer's body read as it comes, whole, or up to one byte past the limit so a longer one is known for what it is. It costs about

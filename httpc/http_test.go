@@ -3,6 +3,7 @@ package httpc
 import (
 	"compress/gzip"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"go/parser"
@@ -13,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -790,6 +792,133 @@ func TestFetch(t *testing.T) {
 		_, _, err := fetch(http.MethodGet, srv, 1<<20) //nolint:bodyclose // Fetch hands the body back read and closed
 		if _, ok := errors.AsType[*net.OpError](err); err == nil || !ok {
 			t.Errorf("Fetch = %v, want the failed dial", err)
+		}
+	})
+}
+
+// FetchInto hands an answer over to be read as it arrives, and asks again for one that stopped part way, as Fetch does.
+func TestFetchInto(t *testing.T) {
+	t.Parallel()
+
+	type answer struct {
+		Items []string `json:"items"`
+		Total int      `json:"total"`
+	}
+	wanted := answer{Items: []string{"a", "b", "c"}, Total: 3}
+
+	// fetch reads the answer as a caller decoding it as it comes would, failing on a status it did not want, or as fail says
+	fetch := func(method string, srv *httptest.Server, limit int64, fail error) (resp *http.Response, got answer, calls int, err error) {
+		t.Helper()
+
+		req, err := http.NewRequestWithContext(t.Context(), method, srv.URL, http.NoBody)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err = New(atOnce()).FetchInto(req, limit, func(resp *http.Response, body io.Reader) error {
+			calls++
+			got = answer{}
+			if resp.StatusCode != http.StatusOK {
+				text, _ := io.ReadAll(body)
+
+				return fmt.Errorf("status %d: %q", resp.StatusCode, text)
+			}
+			if fail != nil {
+				return fail
+			}
+
+			return json.NewDecoder(body).Decode(&got)
+		})
+
+		return resp, got, calls, err
+	}
+
+	t.Run("an answer that arrives whole", func(t *testing.T) {
+		t.Parallel()
+
+		srv, hits := cutShort(t, 0)
+		resp, got, calls, err := fetch(http.MethodGet, srv, 1<<20, nil) //nolint:bodyclose // FetchInto hands the body back closed
+		if err != nil || !reflect.DeepEqual(got, wanted) || calls != 1 || hits() != 1 || resp.StatusCode != http.StatusOK || Tries(resp) != 1 {
+			t.Errorf("FetchInto = %+v (%v) after %d reads of %d requests, want the answer after 1", got, err, calls, hits())
+		}
+		// the body is gone: there is nothing left for the caller to do with it
+		if n, err := resp.Body.Read(make([]byte, 1)); n != 0 || !errors.Is(err, io.EOF) {
+			t.Errorf("the body FetchInto handed back read %d bytes (%v), want none", n, err)
+		}
+	})
+
+	t.Run("an answer that stops part way is asked for again and read afresh", func(t *testing.T) {
+		t.Parallel()
+
+		srv, hits := cutShort(t, 2)
+		resp, got, calls, err := fetch(http.MethodGet, srv, 1<<20, nil) //nolint:bodyclose // FetchInto hands the body back closed
+		if err != nil || !reflect.DeepEqual(got, wanted) || calls != 3 || hits() != 3 || Tries(resp) != 3 {
+			t.Errorf("FetchInto = %+v (%v) after %d reads of %d requests, want the whole answer after 3", got, err, calls, hits())
+		}
+	})
+
+	t.Run("one that stops every time is an error that says how often", func(t *testing.T) {
+		t.Parallel()
+
+		srv, hits := cutShort(t, 99)
+		_, _, _, err := fetch(http.MethodGet, srv, 1<<20, nil) //nolint:bodyclose // FetchInto hands the body back closed
+		if err == nil || hits() != 3 || !errors.Is(err, io.ErrUnexpectedEOF) || !strings.Contains(err.Error(), "reading the answer") || !strings.HasSuffix(err.Error(), "(tried 3 times)") {
+			t.Errorf("FetchInto = %v after %d requests, want the cut-short read, tried 3 times", err, hits())
+		}
+	})
+
+	t.Run("a write that stops part way is not sent again", func(t *testing.T) {
+		t.Parallel()
+
+		srv, hits := cutShort(t, 99)
+		_, _, _, err := fetch(http.MethodPost, srv, 1<<20, nil) //nolint:bodyclose // FetchInto hands the body back closed
+		if err == nil || hits() != 1 || strings.Contains(err.Error(), "tried") {
+			t.Errorf("FetchInto = %v after %d requests, want an error after 1: the write may have been made", err, hits())
+		}
+	})
+
+	t.Run("what goes wrong in the reading is not asked again", func(t *testing.T) {
+		t.Parallel()
+
+		srv, hits := cutShort(t, 0)
+		odd := errors.New("not what was expected")
+		_, _, calls, err := fetch(http.MethodGet, srv, 1<<20, odd) //nolint:bodyclose // FetchInto hands the body back closed
+		if !errors.Is(err, odd) || calls != 1 || hits() != 1 {
+			t.Errorf("FetchInto = %v after %d reads of %d requests, want read's own error after 1", err, calls, hits())
+		}
+	})
+
+	t.Run("an answer over the limit is an error, not an answer cut to fit", func(t *testing.T) {
+		t.Parallel()
+
+		srv, _ := cutShort(t, 0)
+		resp, _, calls, err := fetch(http.MethodGet, srv, int64(len(whole))-1, nil) //nolint:bodyclose // FetchInto hands the body back closed
+		if !errors.Is(err, ErrTooLarge) || calls != 1 || !strings.Contains(err.Error(), "over 32 bytes") {
+			t.Errorf("FetchInto = %v, want it refused as over 32 bytes", err)
+		}
+		if resp == nil || resp.StatusCode != http.StatusOK {
+			t.Error("the response did not come back with the refusal, so its status cannot be read")
+		}
+
+		for _, limit := range []int64{int64(len(whole)), math.MaxInt64} {
+			if _, got, _, err := fetch(http.MethodGet, srv, limit, nil); err != nil || !reflect.DeepEqual(got, wanted) { //nolint:bodyclose // FetchInto hands the body back closed
+				t.Errorf("with a limit of %d FetchInto = %+v (%v), want the answer", limit, got, err)
+			}
+		}
+	})
+
+	t.Run("read sees an error answer and the status it came with", func(t *testing.T) {
+		t.Parallel()
+
+		srv, hits := scripted(t, "404")
+		resp, _, calls, err := fetch(http.MethodGet, srv, 1<<20, nil) //nolint:bodyclose // FetchInto hands the body back closed
+		if err == nil || !strings.Contains(err.Error(), "status 404") || calls != 1 || hits() != 1 || resp.StatusCode != http.StatusNotFound {
+			t.Errorf("FetchInto = %v after %d reads of %d requests, want read's report of the 404", err, calls, hits())
+		}
+
+		// a status worth another try is tried again before read sees anything
+		srv, hits = scripted(t, "503", "ok")
+		if _, got, calls, err := fetch(http.MethodGet, srv, 1<<20, nil); err != nil || !reflect.DeepEqual(got, wanted) || calls != 1 || hits() != 2 { //nolint:bodyclose // FetchInto hands the body back closed
+			t.Errorf("FetchInto = %+v (%v) after %d reads of %d requests, want the answer read once after 2", got, err, calls, hits())
 		}
 	})
 }
