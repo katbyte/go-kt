@@ -1,4 +1,4 @@
-## Unreleased
+## v0.9.9 (2026-12-20)
 
 - **A quiet MCP server holds about half the memory it did after a big answer.**
 
