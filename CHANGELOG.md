@@ -1,3 +1,7 @@
+## Unreleased
+
+- **An MCP server gives memory back after any quiet spell,** including just after it starts, not only after a tool call.
+
 ## v0.9.4 (2026-12-19)
 
 - **The debug log says more.** A wrong or missing answer length, a tool built on first call, and what cleaning changed.

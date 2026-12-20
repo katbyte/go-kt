@@ -82,13 +82,98 @@ func TestQuietIsTheServersToSet(t *testing.T) {
 	off.ended()
 }
 
+// A server no client has asked anything of yet hands back what starting up left.
+func TestStartingUpStartsTheWait(t *testing.T) {
+	t.Parallel()
+
+	r := New(Config{FreeMemoryAfter: 10 * time.Millisecond})
+	freed := make(chan struct{}, 1)
+	r.quiet.free = func() {
+		select {
+		case freed <- struct{}{}:
+		default:
+		}
+	}
+	Add(r, Read, &mcp.Tool{Name: "thing_get", Description: "gets a thing"}, func(context.Context, *mcp.CallToolRequest, none) (*mcp.CallToolResult, none, error) {
+		return nil, none{}, nil
+	})
+
+	if _, err := r.Register(mcp.NewServer(&mcp.Implementation{Name: "t", Version: "0"}, nil), Selection{}); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case <-freed:
+	case <-time.After(10 * time.Second):
+		t.Fatal("memory was not handed back after starting up and a quiet spell")
+	}
+}
+
+// A client that connects and lists the tools, and calls none, starts the wait: starting up and listing leave memory to hand back too.
+func TestAskingStartsTheWait(t *testing.T) {
+	t.Parallel()
+
+	r := New(Config{FreeMemoryAfter: 10 * time.Millisecond})
+	freed := make(chan struct{}, 1)
+	r.quiet.free = func() {
+		select {
+		case freed <- struct{}{}:
+		default:
+		}
+	}
+	Add(r, Read, &mcp.Tool{Name: "thing_get", Description: "gets a thing"}, func(context.Context, *mcp.CallToolRequest, none) (*mcp.CallToolResult, none, error) {
+		return nil, none{}, nil
+	})
+
+	cs := connect(t, r, Selection{})
+	if _, err := cs.ListTools(t.Context(), nil); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case <-freed:
+	case <-time.After(10 * time.Second):
+		t.Fatal("memory was not handed back after a tool listing and a quiet spell")
+	}
+}
+
+// A ping asks for nothing and does not start the wait, or a client keeping the line open would have memory handed back over and over.
+func TestAPingDoesNotStartTheWait(t *testing.T) {
+	t.Parallel()
+
+	q := &quiet{after: time.Hour}
+	r := New(Config{FreeMemoryAfter: -1})
+	r.quiet = q
+	handle := r.calls(nil, nil, nil)(func(context.Context, string, mcp.Request) (mcp.Result, error) { return nil, nil }) //nolint:nilnil // a method with nothing to answer
+
+	if _, err := handle(t.Context(), "ping", nil); err != nil {
+		t.Fatal(err)
+	}
+	if q.timer != nil {
+		t.Error("a ping started the wait")
+	}
+
+	if _, err := handle(t.Context(), "tools/list", nil); err != nil {
+		t.Fatal(err)
+	}
+	if q.timer == nil {
+		t.Error("a tool listing did not start the wait")
+	}
+	q.timer.Stop()
+}
+
 // A tool call through a server starts the wait.
 func TestAToolCallStartsTheWait(t *testing.T) {
 	t.Parallel()
 
 	r := New(Config{FreeMemoryAfter: 10 * time.Millisecond})
 	freed := make(chan struct{}, 1)
-	r.quiet.free = func() { freed <- struct{}{} }
+	r.quiet.free = func() {
+		select {
+		case freed <- struct{}{}:
+		default:
+		}
+	}
 	Add(r, Read, &mcp.Tool{Name: "thing_get", Description: "gets a thing"}, func(context.Context, *mcp.CallToolRequest, none) (*mcp.CallToolResult, none, error) {
 		return nil, none{}, nil
 	})

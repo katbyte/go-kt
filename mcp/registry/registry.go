@@ -3,8 +3,8 @@
 // Each tool is added with a kind: read, write, or delete for what cannot be put back. A read-only session gets the read tools; the delete tools wait
 // for the operator to ask; toolsets, an allow list and a deny list narrow the rest. Around every call: a panic becomes an error, empty lists go out
 // as [], a line is written for each write with its credentials blanked, and a failure's words and, when asked, an answer's are cleaned of what should
-// not reach a model. Once no tool has run for a while, memory no longer needed goes back to the operating system. The tools themselves are the
-// application's (Config).
+// not reach a model. Once a client has asked nothing for a while, memory no longer needed goes back to the operating system. The tools themselves
+// are the application's (Config).
 package registry
 
 import (
@@ -108,8 +108,9 @@ type Config struct {
 	// query values and fragment (outside.BlankAddresses). Other answers are left alone: a link a caller follows needs its query. BlankAddressesUnused
 	// finds a stale name.
 	BlankAddresses []string
-	// FreeMemoryAfter is how long no tool has run before the server hands the memory it no longer needs back to the operating system: after a large
-	// answer Go otherwise keeps it for minutes. 0 is DefaultFreeMemoryAfter; less than 0 never hands it back early.
+	// FreeMemoryAfter is how long a client has asked nothing before the server hands the memory it no longer needs back to the operating system:
+	// after a large answer Go otherwise keeps it for minutes. 0 is DefaultFreeMemoryAfter; less than 0 never hands it back early. On a Mac, ps and
+	// Activity Monitor go on counting what was handed back until the system wants it, so measure the gain on Linux.
 	FreeMemoryAfter time.Duration
 	// SchemasOnFirstCall lists each tool by the text of its schemas and builds what checks its arguments and answers only when the tool is first
 	// called: a server holds a fraction of the memory until then, and a client sees no difference. The server must be made with
@@ -170,7 +171,7 @@ type Registry struct {
 	quoted map[string]bool
 	// answers are the JSON names any tool answers under, however deep
 	answers map[string]bool
-	// quiet hands memory back once no tool has run for a while
+	// quiet hands memory back once a client has asked nothing for a while
 	quiet *quiet
 	// debug takes the debug lines in place of the shared log, for a test to read them
 	debug func(format string, args ...any)
@@ -738,6 +739,10 @@ func (r *Registry) Register(server *mcp.Server, sel Selection) ([]string, error)
 	slices.Sort(registered)
 	server.AddReceivingMiddleware(r.calls(server, tools, first))
 
+	// starting up leaves memory to hand back too, whether or not a client ever asks anything
+	r.quiet.started()
+	r.quiet.ended()
+
 	return registered, nil
 }
 
@@ -763,13 +768,17 @@ const (
 func (r *Registry) calls(server *mcp.Server, tools map[string]pending, first map[string]*firstCall) mcp.Middleware {
 	return func(next mcp.MethodHandler) mcp.MethodHandler {
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			// whatever a client asks ends the quiet, not a tool call alone: starting up and listing the tools leave memory to hand back too. A ping
+			// asks for nothing, and a client that sends them to keep the line open would have the server never quiet.
+			if method != "ping" {
+				r.quiet.started()
+				defer r.quiet.ended()
+			}
+
 			call, ok := req.(*mcp.CallToolRequest)
 			if method != "tools/call" || !ok || call.Params == nil {
 				return next(ctx, method, req)
 			}
-
-			r.quiet.started()
-			defer r.quiet.ended()
 
 			p, known := tools[call.Params.Name]
 			if !known {
