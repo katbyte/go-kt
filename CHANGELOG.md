@@ -1,3 +1,7 @@
+## Unreleased
+
+- **A quiet MCP server holds about half the memory it did after a big answer.**
+
 ## v0.9.8 (2026-12-19)
 
 - **A page asked for past the end of a list holds no rows.** Some servers answered their last page again.
