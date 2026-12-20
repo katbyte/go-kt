@@ -114,8 +114,8 @@ type Config struct {
 	FreeMemoryAfter time.Duration
 	// SchemasOnFirstCall lists each tool by the text of its schemas and builds what checks its arguments and answers only when the tool is first
 	// called: a server holds a fraction of the memory until then, and a client sees no difference. The server must be made with
-	// server.FixedTools as its Capabilities, or each first call tells every client the tool list changed. A schema with a fault that only building
-	// finds then fails that first call and not the start, so a server's test calls CheckSchemas.
+	// server.FixedTools as its Capabilities, or each first call tells every client the tool list changed; Register refuses one that is not. A schema
+	// with a fault that only building finds then fails that first call and not the start, so a server's test calls CheckSchemas.
 	SchemasOnFirstCall bool
 }
 
@@ -795,6 +795,16 @@ func (r *Registry) Register(server *mcp.Server, sel Selection) ([]string, error)
 		tools[p.name] = p
 	}
 	slices.Sort(registered)
+
+	if r.cfg.SchemasOnFirstCall {
+		changes, err := promisesChanges(server)
+		if err != nil {
+			return nil, fmt.Errorf("could not ask the server what it promises a client: %w", err)
+		}
+		if changes {
+			return nil, errors.New("SchemasOnFirstCall needs the server made with server.FixedTools() as its Capabilities, or each first call tells every client the tool list changed")
+		}
+	}
 	server.AddReceivingMiddleware(r.calls(server, tools, first, answers))
 
 	// starting up leaves memory to hand back too, whether or not a client ever asks anything
@@ -802,6 +812,28 @@ func (r *Registry) Register(server *mcp.Server, sel Selection) ([]string, error)
 	r.quiet.ended()
 
 	return registered, nil
+}
+
+// promisesChanges reports whether a server tells a client its tool list may change. It asks as a client does, over a session of its own: the SDK
+// shows a server's settings to nothing else.
+func promisesChanges(server *mcp.Server) (bool, error) {
+	ctx := context.Background()
+	st, ct := mcp.NewInMemoryTransports()
+	ss, err := server.Connect(ctx, st, nil)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = ss.Close() }()
+
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "registry", Version: "0"}, nil).Connect(ctx, ct, nil)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = cs.Close() }()
+
+	promised := cs.InitializeResult()
+
+	return promised != nil && promised.Capabilities != nil && promised.Capabilities.Tools != nil && promised.Capabilities.Tools.ListChanged, nil
 }
 
 // How a write or delete call ended, as the write line says it. Whether an answered call changed anything or only previewed is the tool's own argument

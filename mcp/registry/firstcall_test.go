@@ -179,6 +179,33 @@ func TestSchemasOnFirstCallAtOnce(t *testing.T) {
 	}
 }
 
+// Building on first call is refused at the start on a server that promises clients its tool list may change, as each first call would tell them it
+// did. The session asked what it promises is gone once it has answered.
+func TestSchemasOnFirstCallNeedFixedTools(t *testing.T) {
+	t.Parallel()
+
+	var called atomic.Int32
+	for name, opts := range map[string]*mcp.ServerOptions{"no options": nil, "its own": {Capabilities: &mcp.ServerCapabilities{Tools: &mcp.ToolCapabilities{ListChanged: true}}}} {
+		srv := mcp.NewServer(&mcp.Implementation{Name: "t", Version: "0"}, opts)
+		if _, err := shelves(Config{SchemasOnFirstCall: true}, &called).Register(srv, Selection{}); err == nil || !strings.Contains(err.Error(), "server.FixedTools()") {
+			t.Errorf("a server with %s capabilities = %v, want a refusal naming server.FixedTools()", name, err)
+		}
+	}
+
+	srv := mcp.NewServer(&mcp.Implementation{Name: "t", Version: "0"}, &mcp.ServerOptions{Capabilities: server.FixedTools()})
+	if _, err := shelves(Config{SchemasOnFirstCall: true}, &called).Register(srv, Selection{}); err != nil {
+		t.Errorf("a server made with server.FixedTools() = %v", err)
+	}
+	for range srv.Sessions() {
+		t.Error("the session that asked is still open")
+	}
+
+	// tools built at the start never change the list, so need no such server
+	if _, err := shelves(Config{}, &called).Register(mcp.NewServer(&mcp.Implementation{Name: "t", Version: "0"}, nil), Selection{}); err != nil {
+		t.Errorf("tools built at the start = %v", err)
+	}
+}
+
 // A schema that only building faults is found by CheckSchemas; left in, it fails that tool's calls and no other's.
 func TestCheckSchemas(t *testing.T) {
 	t.Parallel()
