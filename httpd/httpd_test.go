@@ -3,11 +3,13 @@ package httpd_test
 import (
 	"context"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/katbyte/go-kt/httpd"
 )
@@ -93,6 +95,44 @@ func TestServeLetsARequestUnderWayFinish(t *testing.T) {
 
 	if !stopped.Load() {
 		t.Error("what was to run at the stop did not run")
+	}
+}
+
+// A client that has connected and asked nothing yet does not hold a stop open: Go waits five seconds on such a connection before it counts it as
+// doing nothing, and a client often has one, opened beside the one its request went out on.
+func TestServeDoesNotWaitOnAConnectionThatAskedNothing(t *testing.T) {
+	t.Parallel()
+
+	ln, err := httpd.Listen(t.Context(), "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	served := make(chan error, 1)
+	go func() { served <- httpd.Serve(ctx, ln, http.NewServeMux()) }()
+
+	conn, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	// a request on another connection says the server has taken the first one in too
+	res, err := http.Get("http://" + ln.Addr().String() + "/") //nolint:noctx // a one-off to a server of the test's own
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = res.Body.Close()
+
+	stop()
+	select {
+	case err := <-served:
+		if err != nil {
+			t.Errorf("the server stopped with %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the server was still up three seconds after it was told to stop: it is waiting on a connection that asked nothing")
 	}
 }
 
