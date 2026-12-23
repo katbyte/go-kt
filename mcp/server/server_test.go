@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	"encoding/json"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -143,8 +145,8 @@ type echoOut struct {
 }
 
 // Served over HTTP, a client with the token calls a tool, and a stop does
-// not wait on the event stream that client holds open: the sessions are
-// closed, and the server is down well inside its own grace.
+// not wait on a client still connected: what it holds open is closed, and
+// the server is down well inside its own grace.
 func TestServeAnswersAndStopsWithAClientConnected(t *testing.T) {
 	t.Parallel()
 
@@ -184,16 +186,82 @@ func TestServeAnswersAndStopsWithAClientConnected(t *testing.T) {
 		t.Errorf("the tool answered %v", res.StructuredContent)
 	}
 
-	// the client is still connected, its stream open
+	// the client is still connected
 	stop()
 	select {
 	case err := <-served:
 		if err != nil {
 			t.Errorf("the server stopped with %v", err)
 		}
-	// a stop waits ten seconds for requests under way, so eight says the open stream was closed, not waited out
+	// a stop waits ten seconds for requests under way, so eight says what the client held open was closed, not waited out
 	case <-time.After(8 * time.Second):
-		t.Fatal("the server was still up eight seconds after it was told to stop: it is waiting on the client's open stream")
+		t.Fatal("the server was still up eight seconds after it was told to stop: it is waiting on the client")
+	}
+}
+
+// Over HTTP a server keeps no session, so a client on the newest protocol is served it, and a client on an older one is served as before. A server
+// made with FixedTools does not say it sends its log.
+func TestServesTheNewestProtocolAndOlderOnes(t *testing.T) {
+	t.Parallel()
+
+	srv := mcp.NewServer(&mcp.Implementation{Name: "zzyzx-mcp", Version: "test"}, &mcp.ServerOptions{Capabilities: FixedTools()})
+	mcp.AddTool(srv, &mcp.Tool{Name: "echo", Description: "says it back"}, func(_ context.Context, _ *mcp.CallToolRequest, in echoIn) (*mcp.CallToolResult, echoOut, error) {
+		return nil, echoOut{Said: in.Say}, nil
+	})
+	ts := httptest.NewServer(Handler(srv, Options{AllowNoAuth: true, Name: "zzyzx-mcp"}))
+	defer ts.Close()
+
+	session, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil).Connect(t.Context(), &mcp.StreamableClientTransport{Endpoint: ts.URL + Path}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = session.Close() }()
+
+	told := session.InitializeResult()
+	if newest := mcp.SupportedProtocolVersions()[0]; told.ProtocolVersion != newest {
+		t.Errorf("a client on the newest protocol was served %s, want %s", told.ProtocolVersion, newest)
+	}
+	if said, err := json.Marshal(told.Capabilities); err != nil || string(said) != `{"tools":{}}` {
+		t.Errorf("a server with fixed tools says it can %s, %v; want tools alone", said, err)
+	}
+	if res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "echo", Arguments: map[string]any{"say": "zzyzx"}}); err != nil || res.IsError {
+		t.Errorf("a client on the newest protocol calling the tool: %v %+v", err, res)
+	}
+
+	// post is what the server answers a request sent as a client on that version sends it: the status, the session it was given, and the answer
+	post := func(version, body string) (status int, session, answer string) {
+		t.Helper()
+
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, ts.URL+Path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		if version != "" {
+			req.Header.Set("Mcp-Protocol-Version", version)
+		}
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = res.Body.Close() }()
+		said, err := io.ReadAll(res.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return res.StatusCode, res.Header.Get("Mcp-Session-Id"), string(said)
+	}
+
+	for _, version := range []string{"2025-11-25", "2025-03-26"} {
+		status, given, answer := post("", `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"old","version":"0"},"protocolVersion":"`+version+`","capabilities":{}}}`) //nolint:misspell // the protocol's own spelling of the method
+		if status != http.StatusOK || !strings.Contains(answer, `"protocolVersion":"`+version+`"`) || given != "" {
+			t.Errorf("a client on %s that connects = %d %s, session %q; want that version and no session", version, status, answer, given)
+		}
+		if status, _, answer := post(version, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"echo","arguments":{"say":"zzyzx"}}}`); status != http.StatusOK || !strings.Contains(answer, `\"said\":\"zzyzx\"`) {
+			t.Errorf("a client on %s calling the tool = %d %s", version, status, answer)
+		}
 	}
 }
 
