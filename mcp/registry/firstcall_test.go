@@ -63,10 +63,25 @@ func shelves(cfg Config, called *atomic.Int32) *Registry {
 func served(t *testing.T, r *Registry) (cs *mcp.ClientSession, changes *atomic.Int32) {
 	t.Helper()
 
+	return connected(t, fixed(t, r))
+}
+
+// fixed is a server whose tools are fixed, with a registry's every tool.
+func fixed(t *testing.T, r *Registry) *mcp.Server {
+	t.Helper()
+
 	srv := mcp.NewServer(&mcp.Implementation{Name: "t", Version: "0"}, &mcp.ServerOptions{Capabilities: server.FixedTools()})
 	if _, err := r.Register(srv, Selection{EnableDelete: true}); err != nil {
 		t.Fatal(err)
 	}
+
+	return srv
+}
+
+// connected is a new client of a server, which counts each time it is told the tool list changed.
+func connected(t *testing.T, srv *mcp.Server) (cs *mcp.ClientSession, changes *atomic.Int32) {
+	t.Helper()
+
 	st, ct := mcp.NewInMemoryTransports()
 	if _, err := srv.Connect(t.Context(), st, nil); err != nil {
 		t.Fatal(err)
@@ -104,7 +119,8 @@ func TestSchemasOnFirstCallListTheSame(t *testing.T) {
 
 	var called atomic.Int32
 	atStart, _ := served(t, shelves(Config{}, &called))
-	onCall, changes := served(t, shelves(Config{SchemasOnFirstCall: true}, &called))
+	srv := fixed(t, shelves(Config{SchemasOnFirstCall: true}, &called))
+	onCall, changes := connected(t, srv)
 
 	want := listing(t, atStart)
 	if got := listing(t, onCall); got != want {
@@ -116,7 +132,9 @@ func TestSchemasOnFirstCallListTheSame(t *testing.T) {
 			t.Fatalf("%s: %v", name, err)
 		}
 	}
-	if got := listing(t, onCall); got != want {
+	// the first client keeps the list it was given, so one that has just connected asks
+	later, _ := connected(t, srv)
+	if got := listing(t, later); got != want {
 		t.Errorf("listed after every tool was called:\n%s\nwant:\n%s", got, want)
 	}
 
@@ -176,6 +194,43 @@ func TestSchemasOnFirstCallAtOnce(t *testing.T) {
 
 	if n := called.Load(); n != 40 {
 		t.Errorf("shelf_get was reached %d times, want 40", n)
+	}
+}
+
+// A client of a server whose tools are fixed is told it may keep the tool list for an hour. One of a server that may change them is told no time,
+// and a time the server set itself stands.
+func TestAFixedToolListCanBeKept(t *testing.T) {
+	t.Parallel()
+
+	var called atomic.Int32
+	own := func(_ context.Context, req mcp.Request, c *mcp.Cacheable) {
+		if _, list := req.(*mcp.ListToolsRequest); list {
+			c.TTLMs = 5000
+		}
+	}
+
+	for _, c := range []struct {
+		name string
+		opts *mcp.ServerOptions
+		want int
+	}{
+		{"fixed tools", &mcp.ServerOptions{Capabilities: server.FixedTools()}, int(time.Hour.Milliseconds())},
+		{"tools that may change", nil, 0},
+		{"fixed tools and a time of its own", &mcp.ServerOptions{Capabilities: server.FixedTools(), SetCacheable: own}, 5000},
+	} {
+		srv := mcp.NewServer(&mcp.Implementation{Name: "t", Version: "0"}, c.opts)
+		if _, err := shelves(Config{}, &called).Register(srv, Selection{}); err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		cs, _ := connected(t, srv)
+
+		list, err := cs.ListTools(t.Context(), nil)
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if list.TTLMs != c.want || list.CacheScope != "public" {
+			t.Errorf("a server with %s lists its tools to keep %dms as %q, want %dms as public", c.name, list.TTLMs, list.CacheScope, c.want)
+		}
 	}
 }
 

@@ -1,3 +1,10 @@
+## Unreleased
+
+- **MCP servers speak the newest protocol over HTTP.** They keep no session between requests, and older clients are served as before.
+- **A server can ask the person before a write or delete.** With `Selection.Ask`, each call of one waits for a yes.
+- **A client may keep a fixed tool list for an hour,** on a server made with `server.FixedTools`, which no longer says it sends logs.
+- **A stop no longer waits five seconds** on a connection that has asked nothing.
+
 ## v0.9.9 (2026-12-20)
 
 - **A quiet MCP server holds about half the memory it did after a big answer.**
