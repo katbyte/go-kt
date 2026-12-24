@@ -17,6 +17,7 @@ import (
 	"reflect"
 	"runtime/debug"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -109,7 +110,8 @@ type Config struct {
 	// ShownArguments are, by tool, the argument names at any depth that hold no credential and are written as sent: a free-form one, such as a
 	// server's own settings checked against a list, or one only named like a credential, such as a token's name or a secret file's path. On the
 	// write line they are shown only for a call the tool answered: one it refused or failed was never held to what the tool takes, so it is blanked
-	// like any other. A credential-named field under a free-form one is still blanked, unless it is named here too.
+	// like any other. A credential-named field under a free-form one is still blanked, unless it is named here too. The person is shown such an
+	// argument before the tool runs, so a tool that can tell a secret put in one by mistake refuses the call in BeforeAsk.
 	ShownArguments map[string][]string
 	// DryRun and Confirm name the arguments, "dry_run" and "confirm" say, by which a call only shows what it would do: one given DryRun as true, or
 	// one of a tool that takes Confirm and was not given it as true. Such a call changes nothing, so it is not put to the person (Selection.Ask),
@@ -996,8 +998,8 @@ func (r *Registry) calls(server *mcp.Server, tools map[string]pending, first map
 	}
 }
 
-// ended is what follows a call the tool or the SDK answered: a refusal of its arguments says what the tool takes, a failure has its addresses
-// blanked, and a write or delete gets its line.
+// ended is what follows a call the tool or the SDK answered: a refusal of its arguments says what the tool takes and repeats no credential, a
+// failure has its addresses blanked, and a write or delete gets its line.
 func (r *Registry) ended(p pending, arguments json.RawMessage, result mcp.Result, err error) {
 	outcome, failure := outcomeAnswered, err
 	if err != nil {
@@ -1008,6 +1010,7 @@ func (r *Registry) ended(p pending, arguments json.RawMessage, result mcp.Result
 		if failure != nil && strings.HasPrefix(failure.Error(), `validating "arguments":`) {
 			outcome = outcomeRefused
 			nameArguments(res, p)
+			r.hideCredentials(res, arguments)
 		}
 		hideAddresses(res)
 	}
@@ -1061,6 +1064,26 @@ func hideAddresses(res *mcp.CallToolResult) {
 		}
 
 		if shown := outside.BlankAddresses(text.Text); shown != text.Text {
+			rewritten := *text
+			rewritten.Text = shown
+			res.Content[i] = &rewritten
+		}
+	}
+}
+
+// hideCredentials blanks in a refusal of a call's arguments the credentials the call sent: the SDK quotes the value it refuses, in words a server
+// has no say over. One the server shows (Config.ShownArguments) is blanked too, as a refused call was never held to what the tool takes.
+func (r *Registry) hideCredentials(res *mcp.CallToolResult, arguments json.RawMessage) {
+	h := hider{secret: r.cfg.SecretArguments}
+	h.arguments(arguments)
+
+	for i, c := range res.Content {
+		text, ok := c.(*mcp.TextContent)
+		if !ok || text == nil {
+			continue
+		}
+
+		if shown := h.failure(text.Text); shown != text.Text {
 			rewritten := *text
 			rewritten.Text = shown
 			res.Content[i] = &rewritten
@@ -1174,6 +1197,13 @@ func (h *hider) keep(piece string) { h.hidden = append(h.hidden, piece) }
 // tends to repeat the address it could not reach or the value it refused.
 func (h *hider) failure(text string) string {
 	text = addresses.Blank(text, h.keep)
+
+	// a value is often repeated in quotes, with a quote or a backslash in it written another way
+	for _, secret := range slices.Clone(h.hidden) {
+		if quoted := strconv.Quote(secret); quoted != `"`+secret+`"` {
+			h.keep(quoted[1 : len(quoted)-1])
+		}
+	}
 
 	slices.SortFunc(h.hidden, func(a, b string) int { return cmp.Compare(len(b), len(a)) })
 	for _, secret := range h.hidden {

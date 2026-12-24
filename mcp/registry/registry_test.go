@@ -12,6 +12,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -1036,6 +1037,44 @@ func TestACredentialNamedArgumentTheServerShows(t *testing.T) {
 		`write thing_save answered {"auth":{"cookie":"a-name","password":"REDACTED","user":"kt"},"name":"one"}`,
 		`write thing_save failed {"auth":{"cookie":"REDACTED","password":"REDACTED","user":"kt"},"name":"none"}: there is no such thing`,
 	}, []string{"p2ssword"})
+}
+
+// The SDK's refusal of an argument repeats the value it refuses, in words no server has a say over. A credential in it is blanked before the refusal
+// goes back, one in an argument the server shows too, as a refused call was never held to what the tool takes. What is no credential is repeated.
+func TestARefusalDoesNotRepeatACredential(t *testing.T) {
+	t.Parallel()
+
+	type tokenIn struct {
+		Name  string `json:"name"`
+		Token string `json:"token"`
+	}
+	r := New(Config{LogWrite: func(string, ...any) {}, ShownArguments: map[string][]string{"token_set": {"token"}}})
+	Add(r, Write, &mcp.Tool{Name: "token_set", Description: "sets a token's name", InputSchema: &jsonschema.Schema{Type: "object", Properties: map[string]*jsonschema.Schema{"name": {Type: "string", Pattern: "^[a-z]+$"}, "token": {Type: "string", Pattern: "^[a-z]+$"}}}}, func(context.Context, *mcp.CallToolRequest, tokenIn) (*mcp.CallToolResult, none, error) {
+		return nil, none{}, nil
+	})
+	cs := connect(t, r, Selection{})
+
+	for _, c := range []struct {
+		arguments   map[string]any
+		want, never string
+	}{
+		{map[string]any{"name": "one", "token": "nightly:s3cret-of-it"}, `"` + blanked + `" does not match`, "s3cret-of-it"},
+		{map[string]any{"name": "one", "token": `nightly:s3"cret\of-it`}, `"` + blanked + `" does not match`, "cret"}, //nolint:gosec // a made-up secret, to see that it is not repeated
+		{map[string]any{"name": "Not-A-Name", "token": "nightly"}, `"Not-A-Name" does not match`, ""},
+	} {
+		res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "token_set", Arguments: c.arguments})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		refusal, isText := res.Content[0].(*mcp.TextContent)
+		if !isText {
+			t.Fatalf("%v was refused with %T, want text", c.arguments, res.Content[0])
+		}
+		if !res.IsError || !strings.Contains(refusal.Text, c.want) || (c.never != "" && strings.Contains(refusal.Text, c.never)) {
+			t.Errorf("%v was refused with %q, want %q in it and never %q", c.arguments, refusal.Text, c.want, c.never)
+		}
+	}
 }
 
 // An address is written with what it may carry a credential in blanked,
