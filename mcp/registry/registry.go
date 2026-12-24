@@ -161,7 +161,8 @@ type Selection struct {
 	Deny []string
 	// Ask has each call of a write or delete tool wait for the person at the client to say yes to it first. It lets in no tool: ReadOnly and
 	// EnableDelete still say which are there, and Ask beside ReadOnly is refused, as there would be nothing to ask about. A client that cannot ask
-	// its user is refused the call. A read tool is never asked about.
+	// its user is refused the call, and so over HTTP is one on a protocol older than 2026-07-28: the server keeps no session there to ask it
+	// through. A read tool is never asked about.
 	Ask bool
 }
 

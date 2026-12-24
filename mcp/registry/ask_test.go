@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -480,6 +481,60 @@ func TestAYesIsToOneCall(t *testing.T) {
 	} {
 		if again := put(call); again == nil || again.InputRequests[askedAs] == nil {
 			t.Errorf("a yes sent back with %s = %+v, want the question again", name, again)
+		}
+	}
+}
+
+// Over HTTP the server keeps no session, so it can put the question only in a call's answer: a client on the newest protocol is asked, and one
+// on an older protocol is refused and told why, though it can ask.
+func TestAskOverHTTP(t *testing.T) {
+	t.Parallel()
+
+	for version, want := range map[string]string{"2026-07-28": "", "2025-06-18": "over HTTP it can ask only a client on the protocol from 2026-07-28 or newer"} {
+		ran, asked := new(atomic.Int32), new(atomic.Int32)
+		r := New(Config{LogWrite: func(string, ...any) {}})
+		Add(r, Write, &mcp.Tool{Name: "thing_set", Description: "Sets a thing."}, func(context.Context, *mcp.CallToolRequest, thingIn) (*mcp.CallToolResult, none, error) {
+			ran.Add(1)
+
+			return nil, none{}, nil
+		})
+
+		srv := mcp.NewServer(&mcp.Implementation{Name: "t", Version: "0"}, &mcp.ServerOptions{Capabilities: server.FixedTools(), SupportedProtocolVersions: []string{version}})
+		if _, err := r.Register(srv, Selection{Ask: true}); err != nil {
+			t.Fatal(err)
+		}
+		served := httptest.NewServer(server.Handler(srv, server.Options{}))
+		t.Cleanup(served.Close)
+
+		client := mcp.NewClient(&mcp.Implementation{Name: "c", Version: "0"}, &mcp.ClientOptions{ElicitationHandler: func(context.Context, *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+			asked.Add(1)
+
+			return &mcp.ElicitResult{Action: "accept"}, nil
+		}})
+		cs, err := client.Connect(t.Context(), &mcp.StreamableClientTransport{Endpoint: served.URL + server.Path, MaxRetries: -1}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = cs.Close() })
+
+		res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "thing_set", Arguments: map[string]any{"name": "one"}})
+		if err != nil {
+			t.Fatalf("%s: %v", version, err)
+		}
+
+		refusal := ""
+		if res.IsError {
+			text, isText := res.Content[0].(*mcp.TextContent)
+			if !isText {
+				t.Fatalf("%s: refused with %T, want text", version, res.Content[0])
+			}
+			refusal = text.Text
+		}
+		if want == "" && (refusal != "" || ran.Load() != 1 || asked.Load() != 1) {
+			t.Errorf("%s: refused with %q, ran %d times and asked %d, want it asked about once and run", version, refusal, ran.Load(), asked.Load())
+		}
+		if want != "" && (!strings.Contains(refusal, want) || ran.Load() != 0 || asked.Load() != 0) {
+			t.Errorf("%s: refused with %q, ran %d times and asked %d, want it refused with %q in it, unasked and not run", version, refusal, ran.Load(), asked.Load(), want)
 		}
 	}
 }

@@ -32,7 +32,8 @@ const (
 
 // asking puts a call of some tools to the person at the client before it runs (Selection.Ask). On the protocol from 2026-07-28 the call is answered
 // with the question, and the client asks its user and sends the call again with the reply. An older client knows nothing of a question in an
-// answer, so it is sent the question as a request of the server's own and the call waits for the reply.
+// answer, so it is sent the question as a request of the server's own and the call waits for the reply. Over HTTP the server keeps no session, so
+// there it has no way to send one and an older client is refused.
 type asking struct {
 	tools map[string]bool
 	// server is the name the server gives itself, which the question leads with: a person with several servers has to know which one asks
@@ -55,14 +56,17 @@ func (a *asking) about(name string) bool { return a != nil && a.tools[name] }
 // call on the newest protocol not asked about yet, or a refusal, with how the write line says the call ended: the person did not say yes, or the
 // client has no way to ask.
 func (a *asking) put(ctx context.Context, p pending, session *mcp.ServerSession, call *mcp.CallToolParamsRaw, risk, shown string) (answer *mcp.CallToolResult, outcome string) {
-	if !canAsk(session) {
+	// only a call on the newest protocol says which it speaks, and only such a client reads a question in an answer
+	_, inAnswers := call.Meta[mcp.MetaKeyProtocolVersion]
+	switch {
+	case !inAnswers && unheard(session):
+		return failed(errNoSession), outcomeRefused
+	case !canAsk(session):
 		return failed(errCannotAsk), outcomeRefused
 	}
 
 	asked := question(a.server, p, risk, shown)
-
-	// only a call on the newest protocol says which it speaks, and only such a client reads a question in an answer
-	if _, inAnswers := call.Meta[mcp.MetaKeyProtocolVersion]; !inAnswers {
+	if !inAnswers {
 		reply, err := session.Elicit(ctx, asked)
 		if err != nil || reply == nil {
 			return failed(fmt.Errorf("the person at the client could not be asked, so %s was not run: %w", p.name, cmp.Or(err, errNoReply))), outcomeRefused
@@ -233,6 +237,21 @@ func held(name string, value any) []string {
 
 // errCannotAsk is why a call that must be asked about was not run for a client with no way to ask its user.
 var errCannotAsk = errors.New("this server asks the person at the client before it runs a tool that changes or deletes, and this client cannot ask its user, so the tool was not run: it needs a client that can ask, or a server started without asking")
+
+// errNoSession is why such a call was not run for an older client of a server that keeps no session: whether or not the client can ask, the server
+// cannot reach it with a question.
+var errNoSession = errors.New("this server asks the person at the client before it runs a tool that changes or deletes, and over HTTP it can ask only a client on the protocol from 2026-07-28 or newer, so the tool was not run: it needs such a client, the server run over stdio, or a server started without asking")
+
+// unheard reports whether nothing a client said at the start was kept, as over HTTP, where the SDK stands in an opening with neither the client's
+// name nor what it can do.
+func unheard(session *mcp.ServerSession) bool {
+	if session == nil {
+		return false
+	}
+	said := session.InitializeParams()
+
+	return said != nil && said.Capabilities == nil && said.ClientInfo == nil
+}
 
 // canAsk reports whether a client said it can put a question to its user.
 func canAsk(session *mcp.ServerSession) bool {
