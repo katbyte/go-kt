@@ -1015,6 +1015,29 @@ func TestAShownArgumentIsShownOnlyWhenTheToolAnswered(t *testing.T) {
 	}
 }
 
+// An argument a server says holds no credential is written as sent though its name reads as one's, for a call the tool answered and no other.
+func TestACredentialNamedArgumentTheServerShows(t *testing.T) {
+	t.Parallel()
+
+	cs, written := saving(t, Config{ShownArguments: map[string][]string{"thing_save": {"cookie"}}}, func(in thingSaveIn) error {
+		if in.Name == "none" {
+			return errors.New("there is no such thing")
+		}
+
+		return nil
+	})
+	for _, name := range []string{"one", "none"} {
+		if _, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "thing_save", Arguments: map[string]any{"name": name, "auth": map[string]any{"user": "kt", "cookie": "a-name", "password": "p2ssword"}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	checkWritten(t, written(), []string{
+		`write thing_save answered {"auth":{"cookie":"a-name","password":"REDACTED","user":"kt"},"name":"one"}`,
+		`write thing_save failed {"auth":{"cookie":"REDACTED","password":"REDACTED","user":"kt"},"name":"none"}: there is no such thing`,
+	}, []string{"p2ssword"})
+}
+
 // An address is written with what it may carry a credential in blanked,
 // whatever the argument is called and wherever in a piece of text it is:
 // who it signs in as, each parameter's value and what follows its "#". Its

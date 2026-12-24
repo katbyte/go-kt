@@ -14,7 +14,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"reflect"
 	"runtime/debug"
 	"slices"
@@ -107,9 +106,10 @@ type Config struct {
 	// its flags, an address whose path is the secret. Blanked unasked are arguments named as a credential (httpc.SecretName), everything under a
 	// free-form object such as a settings map, and in any address the sign-in, the query values and the fragment.
 	SecretArguments []string
-	// ShownArguments are, by tool, the free-form arguments that hold no credential and are written as sent: a server's own settings, checked against
-	// a list. They are shown only for a call the tool answered: one it refused or failed was never held to that list, so it is blanked like any
-	// other. A credential-named field under one is always blanked.
+	// ShownArguments are, by tool, the argument names at any depth that hold no credential and are written as sent: a free-form one, such as a
+	// server's own settings checked against a list, or one only named like a credential, such as a token's name or a secret file's path. On the
+	// write line they are shown only for a call the tool answered: one it refused or failed was never held to what the tool takes, so it is blanked
+	// like any other. A credential-named field under a free-form one is still blanked, unless it is named here too.
 	ShownArguments map[string][]string
 	// DryRun and Confirm name the arguments, "dry_run" and "confirm" say, by which a call only shows what it would do: one given DryRun as true, or
 	// one of a tool that takes Confirm and was not given it as true. Such a call changes nothing, so it is not put to the person (Selection.Ask),
@@ -183,12 +183,12 @@ type pending struct {
 	description string
 	// arguments are the tool's argument names, in declared order
 	arguments []string
-	// loose are the free-form argument names at any depth, and looseAnswered those less the ones in ShownArguments, for a call the tool answered;
+	// loose are the free-form argument names at any depth, and shown the names the server says hold no credential (Config.ShownArguments);
 	// looseInput is a tool whose whole input is free-form
-	loose         map[string]bool
-	looseAnswered map[string]bool
-	looseInput    bool
-	register      func(*mcp.Server)
+	loose      map[string]bool
+	shown      map[string]bool
+	looseInput bool
+	register   func(*mcp.Server)
 	// listed is the tool as a listing shows it, its schemas as text, and answer the description of its answer alone, nil for a tool with none
 	listed func() (*mcp.Tool, error)
 	answer func() (any, error)
@@ -273,22 +273,21 @@ func Add[In, Out any](r *Registry, kind Kind, t *mcp.Tool, h mcp.ToolHandlerFor[
 	}
 	answer := func() (any, error) { return schemaText[Out](t.OutputSchema) }
 
-	loose := looseNames(reflect.TypeFor[In](), map[string]bool{}, map[reflect.Type]bool{})
-	looseAnswered := maps.Clone(loose)
+	shown := map[string]bool{}
 	for _, name := range r.cfg.ShownArguments[t.Name] {
-		delete(looseAnswered, name)
+		shown[name] = true
 	}
 
 	answerNames(reflect.TypeFor[Out](), r.answers, map[reflect.Type]bool{})
 	r.pending = append(r.pending, pending{
-		name:          t.Name,
-		kind:          kind,
-		description:   t.Description,
-		arguments:     argumentNames(reflect.TypeFor[In]()),
-		loose:         loose,
-		looseAnswered: looseAnswered,
-		looseInput:    freeForm(reflect.TypeFor[In]()),
-		register:      func(server *mcp.Server) { mcp.AddTool(server, &unchecked, plain) },
+		name:        t.Name,
+		kind:        kind,
+		description: t.Description,
+		arguments:   argumentNames(reflect.TypeFor[In]()),
+		loose:       looseNames(reflect.TypeFor[In](), map[string]bool{}, map[reflect.Type]bool{}),
+		shown:       shown,
+		looseInput:  freeForm(reflect.TypeFor[In]()),
+		register:    func(server *mcp.Server) { mcp.AddTool(server, &unchecked, plain) },
 		listed: func() (*mcp.Tool, error) {
 			in, err := schemaText[In](t.InputSchema)
 			if err != nil {
@@ -1079,9 +1078,11 @@ const repeated = 6
 
 // hider blanks what the write line may not show of one call, and remembers what it blanked.
 type hider struct {
-	// loose are the names everything under which is blanked; secret the names a server adds to those that read as a credential's
+	// loose are the names everything under which is blanked; secret the names a server adds to those that read as a credential's; shown the names
+	// a server says hold none, which are blanked for neither reason
 	loose  map[string]bool
 	secret []string
+	shown  map[string]bool
 	// all is a tool whose whole input is free-form
 	all bool
 	// hidden is what was blanked, to blank again where the failure repeats it
@@ -1117,7 +1118,7 @@ func (h *hider) hide(v any) any {
 	switch v := v.(type) {
 	case map[string]any:
 		for name, held := range v {
-			if h.loose[name] || httpc.SecretName(name, h.secret...) {
+			if !h.shown[name] && (h.loose[name] || httpc.SecretName(name, h.secret...)) {
 				v[name] = h.blank(held)
 
 				continue
@@ -1240,12 +1241,11 @@ func (r *Registry) logWrite(p pending, arguments json.RawMessage, outcome string
 	}
 
 	// what a server shows is shown for a call the tool answered alone: one it refused or failed was never held to the tool's own list of names
-	loose := p.loose
+	h := hider{loose: p.loose, secret: r.cfg.SecretArguments, all: p.looseInput}
 	if outcome == outcomeAnswered {
-		loose = p.looseAnswered
+		h.shown = p.shown
 	}
 
-	h := hider{loose: loose, secret: r.cfg.SecretArguments, all: p.looseInput}
 	sent := "{}"
 	if len(arguments) > 0 {
 		sent = outside.Text(h.arguments(arguments), loggedArguments)
@@ -1259,14 +1259,15 @@ func (r *Registry) logWrite(p pending, arguments json.RawMessage, outcome string
 }
 
 // shown is a call's arguments as a person is shown them, one to a line in the order the tool takes them and less the one that only says the call
-// is meant (Config.Confirm): the person is being asked that very thing. Credentials are hidden by name, as on the write line, but a free-form
-// argument is shown: the question goes back to the client the call came from, and a person cannot say yes to settings they cannot see.
+// is meant (Config.Confirm): the person is being asked that very thing. Credentials are hidden by name, as on the write line, less the names a
+// server says hold none (Config.ShownArguments), but a free-form argument is shown: the question goes back to the client the call came from, and a
+// person cannot say yes to settings they cannot see.
 func (r *Registry) shown(p pending, arguments json.RawMessage) string {
 	if len(arguments) == 0 {
 		return ""
 	}
 
-	h := hider{secret: r.cfg.SecretArguments}
+	h := hider{secret: r.cfg.SecretArguments, shown: p.shown}
 
 	return calledWith(h.arguments(arguments), p.arguments, r.cfg.Confirm)
 }

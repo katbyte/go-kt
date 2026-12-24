@@ -313,6 +313,19 @@ func TestAskShowsAFreeFormArgument(t *testing.T) {
 	}
 }
 
+// An argument a server says holds no credential is shown to the person though its name reads as one's, for the one tool it says it of.
+func TestAskShowsAnArgumentTheServerShows(t *testing.T) {
+	t.Parallel()
+
+	a := askingServer(t, Config{ShownArguments: map[string][]string{"thing_set": {"token"}}}, Selection{EnableDelete: true, Ask: true}, nil, "accept")
+	a.callWith(t, "thing_set", map[string]any{"name": "host", "token": "nightly"})
+	a.callWith(t, "thing_delete", map[string]any{"name": "host", "token": "nightly"})
+
+	if len(a.asked) != 2 || !strings.Contains(a.asked[0], "name: host\ntoken: nightly\n") || !strings.Contains(a.asked[1], "name: host\ntoken: (hidden)\n") {
+		t.Errorf("asked %q, want the token shown for thing_set alone", a.asked)
+	}
+}
+
 // Arguments are shown by name in order, a map as a line for each thing in it, what was blanked as hidden, a long one cut and a long list ended,
 // and what is not named arguments as it came.
 func TestCalledWith(t *testing.T) {
