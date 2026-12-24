@@ -180,8 +180,9 @@ func TestAskPutsAWriteToThePerson(t *testing.T) {
 	}
 }
 
-// The person is told which server asks, by its title if it has one, and the tool, what it was called with, an argument to a line and a credential
-// hidden, then the first sentence of what the tool does and what is at stake.
+// The person is told which server asks, by its title if it has one, the tool and what is at stake on the first line, then what it was called
+// with, an argument to a line and a credential hidden, then the first sentence of what the tool does. No line is blank: a client may show only
+// the first few.
 func TestAskSaysWhatIsAsked(t *testing.T) {
 	t.Parallel()
 
@@ -190,8 +191,8 @@ func TestAskSaysWhatIsAsked(t *testing.T) {
 	a.call(t, "thing_delete")
 
 	for i, want := range []string{
-		"t: run thing_set?\n\nname: one\ntoken: (hidden)\n\nDoes a thing.\nIt can change or remove what is there.",
-		"t: run thing_delete?\n\nname: one\ntoken: (hidden)\n\nDoes a thing.\nIt deletes.",
+		"t: run thing_set? It can change or remove what is there.\nname: one\ntoken: (hidden)\nDoes a thing.",
+		"t: run thing_delete? It deletes.\nname: one\ntoken: (hidden)\nDoes a thing.",
 	} {
 		if a.asked[i] != want {
 			t.Errorf("asked %q, want %q", a.asked[i], want)

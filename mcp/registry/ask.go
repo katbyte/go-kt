@@ -114,26 +114,23 @@ func (a *asking) sign(name string, arguments []byte) string {
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
-// question is what the person is asked: which server asks and the tool, what it was called with, then the first sentence of what the tool says it
-// does and what is at stake. The arguments come first, as they say what this call does. There is nothing to fill in, only yes or no.
+// question is what the person is asked: which server asks, the tool and what is at stake on the first line, what it was called with, then the
+// first sentence of what the tool says it does. A client may show only the first few lines, so what matters most comes first and no line is left
+// blank. There is nothing to fill in, only yes or no.
 func question(server string, p pending, risk, shown string) *mcp.ElicitParams {
 	asked := "Run " + p.name + "?"
 	if server != "" {
 		asked = server + ": run " + p.name + "?"
 	}
-	if shown != "" {
-		asked += "\n\n" + shown
+	if risk != "" {
+		asked += " " + risk
 	}
 
-	var about []string
+	if shown != "" {
+		asked += "\n" + shown
+	}
 	if does := firstSentence(p.description); does != "" {
-		about = append(about, does)
-	}
-	if risk != "" {
-		about = append(about, risk)
-	}
-	if len(about) > 0 {
-		asked += "\n\n" + strings.Join(about, "\n")
+		asked += "\n" + does
 	}
 
 	return &mcp.ElicitParams{Message: asked, RequestedSchema: &jsonschema.Schema{Type: "object", Properties: map[string]*jsonschema.Schema{}}}

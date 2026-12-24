@@ -76,7 +76,7 @@ type Hints struct {
 	WritesHere bool
 	// Risk is what a person is told is at stake when asked whether to run the tool (Selection.Ask), one short sentence in place of the registry's
 	// own: "It cannot be undone." for a delete that cannot be, "What it holds stays, and it can be added again." for one that can. It is shown
-	// under the tool's description up to its first full stop or colon, so it says what that part does not.
+	// on the question's first line, after the tool's name, where a client that cuts a question short still shows it.
 	Risk string
 }
 
