@@ -82,7 +82,7 @@ type Hints struct {
 
 // AskedCall is one call of a tool as the person is about to be asked about it, for the tool's BeforeAsk to change.
 type AskedCall struct {
-	// Arguments are what the call sent, not yet checked against what the tool takes.
+	// Arguments are what the call sent, already checked against what the tool takes.
 	Arguments json.RawMessage
 	// Preview is a call that only shows what it would do, by the arguments the server named (Config.DryRun, Config.Confirm): it is not asked about.
 	Preview bool
@@ -119,8 +119,10 @@ type Config struct {
 	// BeforeAsk is, by tool, a say over one call before the person is asked about it (Selection.Ask): it is handed the call as the registry reads
 	// it and gives it back as it should be read. Preview set runs the call unasked, and cleared has it asked about, for a tool that takes Confirm
 	// on some calls only. Risk is what is at stake in this very call. An error refuses the call before anyone is asked, for one the tool would
-	// only refuse after a yes. It is called each time the call comes in, so it reads the arguments and nothing else.
-	BeforeAsk map[string]func(AskedCall) (AskedCall, error)
+	// only refuse after a yes. It may read what it works on to know, under the call's context, and is called twice for a call that is asked
+	// about: as the question goes out and as the reply comes back. A name that is no tool is refused by Register; one added to the map before
+	// then is as good as one there from the start.
+	BeforeAsk map[string]func(context.Context, AskedCall) (AskedCall, error)
 	// CleanAnswers, when above 0, has every piece of text in every answer and refusal cleaned as text from outside is (outside.Text) and cut to this
 	// many characters, once, here, rather than by each tool. It stays off until a server has named what to leave as it is.
 	CleanAnswers int
@@ -258,6 +260,13 @@ func Add[In, Out any](r *Registry, kind Kind, t *mcp.Tool, h mcp.ToolHandlerFor[
 	unchecked := *t
 	unchecked.OutputSchema = nil
 	plain := func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, any, error) {
+		// a call sent only to have its arguments checked ends here: the SDK has checked them by now, and the tool is not to run
+		if taken, checking := ctx.Value(argumentsOnly{}).(*bool); checking {
+			*taken = true
+
+			return &mcp.CallToolResult{}, nil, nil
+		}
+
 		res, out, err := wrapped(ctx, req, in)
 
 		return res, answerOf(out), err
@@ -298,6 +307,9 @@ func Add[In, Out any](r *Registry, kind Kind, t *mcp.Tool, h mcp.ToolHandlerFor[
 		answer: answer,
 	})
 }
+
+// argumentsOnly marks, in a call's context, one sent down only to have the SDK check its arguments: the tool sets what it holds and does not run.
+type argumentsOnly struct{}
 
 // answerOf is an answer as the SDK sends it: a nil pointer as the empty value it points to, as the SDK did for a typed answer, and not null.
 func answerOf[Out any](out Out) any {
@@ -858,8 +870,8 @@ func (r *Registry) Register(server *mcp.Server, sel Selection) ([]string, error)
 // can go on with an old one.
 const keepTools = time.Hour
 
-// saysOfItself is whether a server tells a client its tool list may change, and the name it gives itself. It asks as a client does, over a session
-// of its own: the SDK shows a server's settings to nothing else.
+// saysOfItself is whether a server tells a client its tool list may change, and the name it gives itself: its title, which is the one written for a
+// person, or else its name. It asks as a client does, over a session of its own: the SDK shows a server's settings to nothing else.
 func saysOfItself(server *mcp.Server) (changes bool, name string, err error) {
 	ctx := context.Background()
 	st, ct := mcp.NewInMemoryTransports()
@@ -880,7 +892,7 @@ func saysOfItself(server *mcp.Server) (changes bool, name string, err error) {
 		return false, "", nil
 	}
 	if said.ServerInfo != nil {
-		name = said.ServerInfo.Name
+		name = cmp.Or(said.ServerInfo.Title, said.ServerInfo.Name)
 	}
 
 	return said.Capabilities != nil && said.Capabilities.Tools != nil && said.Capabilities.Tools.ListChanged, name, nil
@@ -943,26 +955,6 @@ func (r *Registry) calls(server *mcp.Server, tools map[string]pending, first map
 				return next(ctx, method, req)
 			}
 
-			if asks.about(p.name) {
-				asked, refused := r.asked(p, call.Params.Arguments)
-				if refused != nil {
-					r.logWrite(p, call.Params.Arguments, outcomeRefused, refused)
-
-					return failed(refused), nil
-				}
-
-				if !asked.Preview {
-					question, outcome := asks.put(p, call.Session, call.Params, asked.Risk, r.shown(p, call.Params.Arguments))
-					if question != nil {
-						if outcome != "" {
-							r.logWrite(p, call.Params.Arguments, outcome, nil)
-						}
-
-						return question, nil
-					}
-				}
-			}
-
 			// a tool listed by the text of its schemas is made whole the first time it is called, and stays so
 			if f := first[p.name]; f != nil {
 				f.once.Do(func() {
@@ -980,26 +972,69 @@ func (r *Registry) calls(server *mcp.Server, tools map[string]pending, first map
 				}
 			}
 
-			result, err := next(ctx, method, req)
-			outcome, failure := outcomeAnswered, err
-			if err != nil {
-				outcome = outcomeFailed
-			}
-			if res, answered := result.(*mcp.CallToolResult); answered && err == nil && res != nil && res.IsError {
-				outcome, failure = outcomeFailed, res.GetError()
-				if failure != nil && strings.HasPrefix(failure.Error(), `validating "arguments":`) {
-					outcome = outcomeRefused
-					nameArguments(res, p)
+			if asks.about(p.name) {
+				// the arguments are checked before anyone is asked, by the SDK as it will check them: a person is not to say yes to a call that
+				// was never going to run
+				taken := false
+				result, err := next(context.WithValue(ctx, argumentsOnly{}, &taken), method, req)
+				if !taken {
+					r.ended(p, call.Params.Arguments, result, err)
+
+					return result, err
 				}
-				hideAddresses(res)
+
+				if answer := r.putToThePerson(ctx, asks, p, call); answer != nil {
+					return answer, nil
+				}
 			}
-			if p.kind != Read {
-				r.logWrite(p, call.Params.Arguments, outcome, failure)
-			}
+
+			result, err := next(ctx, method, req)
+			r.ended(p, call.Params.Arguments, result, err)
 
 			return result, err
 		}
 	}
+}
+
+// ended is what follows a call the tool or the SDK answered: a refusal of its arguments says what the tool takes, a failure has its addresses
+// blanked, and a write or delete gets its line.
+func (r *Registry) ended(p pending, arguments json.RawMessage, result mcp.Result, err error) {
+	outcome, failure := outcomeAnswered, err
+	if err != nil {
+		outcome = outcomeFailed
+	}
+	if res, answered := result.(*mcp.CallToolResult); answered && err == nil && res != nil && res.IsError {
+		outcome, failure = outcomeFailed, res.GetError()
+		if failure != nil && strings.HasPrefix(failure.Error(), `validating "arguments":`) {
+			outcome = outcomeRefused
+			nameArguments(res, p)
+		}
+		hideAddresses(res)
+	}
+	if p.kind != Read {
+		r.logWrite(p, arguments, outcome, failure)
+	}
+}
+
+// putToThePerson is nil for a call that is to run: one that only previews, or one the person said yes to. Otherwise it is what the call is answered
+// with, and the call's line is written: the question, the tool's own refusal before anyone is asked, or that the person did not say yes.
+func (r *Registry) putToThePerson(ctx context.Context, asks *asking, p pending, call *mcp.CallToolRequest) *mcp.CallToolResult {
+	asked, refused := r.asked(ctx, p, call.Params.Arguments)
+	if refused != nil {
+		r.logWrite(p, call.Params.Arguments, outcomeRefused, refused)
+
+		return failed(refused)
+	}
+	if asked.Preview {
+		return nil
+	}
+
+	question, outcome := asks.put(ctx, p, call.Session, call.Params, asked.Risk, r.shown(p, call.Params.Arguments))
+	if question != nil && outcome != "" {
+		r.logWrite(p, call.Params.Arguments, outcome, nil)
+	}
+
+	return question
 }
 
 // describeAnswers puts each tool's answer description into a listing that lacks it. The SDK's own tools are shared with every listing, so a tool is
@@ -1238,7 +1273,7 @@ func (r *Registry) shown(p pending, arguments json.RawMessage) string {
 
 // asked is one call as the person is to be asked about it: as the registry reads it, then as the tool's own say changes it (Config.BeforeAsk). An
 // error is a call the tool refuses before anyone is asked.
-func (r *Registry) asked(p pending, arguments json.RawMessage) (AskedCall, error) {
+func (r *Registry) asked(ctx context.Context, p pending, arguments json.RawMessage) (AskedCall, error) {
 	call := AskedCall{Arguments: arguments, Preview: r.previews(p, arguments), Risk: r.risk(p)}
 
 	say := r.cfg.BeforeAsk[p.name]
@@ -1246,7 +1281,7 @@ func (r *Registry) asked(p pending, arguments json.RawMessage) (AskedCall, error
 		return call, nil
 	}
 
-	call, err := say(call)
+	call, err := say(ctx, call)
 	call.Risk = outside.Text(call.Risk, askedArgument)
 
 	return call, err

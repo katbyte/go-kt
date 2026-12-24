@@ -1,6 +1,8 @@
 package registry
 
 import (
+	"cmp"
+	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -28,8 +30,9 @@ const (
 	hidden = "(hidden)"
 )
 
-// asking puts a call of some tools to the person at the client before it runs (Selection.Ask). The call is answered with the question; the client
-// asks its user and sends the call again with the reply, which the SDK does itself for a client on a protocol older than 2026-07-28.
+// asking puts a call of some tools to the person at the client before it runs (Selection.Ask). On the protocol from 2026-07-28 the call is answered
+// with the question, and the client asks its user and sends the call again with the reply. An older client knows nothing of a question in an
+// answer, so it is sent the question as a request of the server's own and the call waits for the reply.
 type asking struct {
 	tools map[string]bool
 	// server is the name the server gives itself, which the question leads with: a person with several servers has to know which one asks
@@ -49,23 +52,45 @@ func newAsking(tools map[string]bool, server string) *asking {
 func (a *asking) about(name string) bool { return a != nil && a.tools[name] }
 
 // put is nil when the person said yes to this very call, which then goes on. Otherwise it is what the call is answered with: the question, for a
-// call not asked about yet, or a refusal, with how the write line says the call ended: the person did not say yes, or the client has no way to ask.
-func (a *asking) put(p pending, session *mcp.ServerSession, call *mcp.CallToolParamsRaw, risk, shown string) (answer *mcp.CallToolResult, outcome string) {
+// call on the newest protocol not asked about yet, or a refusal, with how the write line says the call ended: the person did not say yes, or the
+// client has no way to ask.
+func (a *asking) put(ctx context.Context, p pending, session *mcp.ServerSession, call *mcp.CallToolParamsRaw, risk, shown string) (answer *mcp.CallToolResult, outcome string) {
 	if !canAsk(session) {
 		return failed(errCannotAsk), outcomeRefused
+	}
+
+	asked := question(a.server, p, risk, shown)
+
+	// only a call on the newest protocol says which it speaks, and only such a client reads a question in an answer
+	if _, inAnswers := call.Meta[mcp.MetaKeyProtocolVersion]; !inAnswers {
+		reply, err := session.Elicit(ctx, asked)
+		if err != nil || reply == nil {
+			return failed(fmt.Errorf("the person at the client could not be asked, so %s was not run: %w", p.name, cmp.Or(err, errNoReply))), outcomeRefused
+		}
+
+		return a.replied(p, reply)
 	}
 
 	signed := a.sign(p.name, call.Arguments)
 	reply, replied := call.InputResponses[askedAs].(*mcp.ElicitResult)
 	if !replied || reply == nil || !hmac.Equal([]byte(signed), []byte(call.RequestState)) {
-		return &mcp.CallToolResult{InputRequests: mcp.InputRequestMap{askedAs: question(a.server, p, risk, shown)}, RequestState: signed}, ""
+		return &mcp.CallToolResult{InputRequests: mcp.InputRequestMap{askedAs: asked}, RequestState: signed}, ""
 	}
+
+	return a.replied(p, reply)
+}
+
+// replied is nil for a yes, and otherwise the refusal a call is answered with when the person did not say it.
+func (*asking) replied(p pending, reply *mcp.ElicitResult) (answer *mcp.CallToolResult, outcome string) {
 	if reply.Action == "accept" {
 		return nil, ""
 	}
 
 	return failed(fmt.Errorf("the person at the client was asked and did not say yes, so %s was not run: do not call it again unless they ask for it", p.name)), outcomeDeclined
 }
+
+// errNoReply is a client that answered a question with nothing.
+var errNoReply = errors.New("the client gave no reply")
 
 // failed is a call answered with what went wrong.
 func failed(err error) *mcp.CallToolResult {

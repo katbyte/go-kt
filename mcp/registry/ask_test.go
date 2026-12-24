@@ -28,11 +28,12 @@ type thingIn struct {
 	Set map[string]any `json:"set,omitempty"`
 }
 
-// asked is a server with a tool of each kind and one client of it: the calls that reached each tool, what the client's user was asked, and how
-// the write line said each call ended.
+// asked is a server with a tool of each kind and one client of it: the calls that reached each tool, what the client's user was asked, how many
+// questions the server sent the client as requests of its own, and how the write line said each call ended.
 type asked struct {
 	cs    *mcp.ClientSession
 	ran   map[string]*atomic.Int32
+	sent  atomic.Int64
 	mu    sync.Mutex
 	asked []string
 	ended []string
@@ -65,6 +66,15 @@ func askingServer(t *testing.T, cfg Config, sel Selection, versions []string, sa
 	if _, err := r.Register(srv, sel); err != nil {
 		t.Fatal(err)
 	}
+	srv.AddSendingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			if method == "elicitation/create" {
+				a.sent.Add(1)
+			}
+
+			return next(ctx, method, req)
+		}
+	})
 	st, ct := mcp.NewInMemoryTransports()
 	if _, err := srv.Connect(t.Context(), st, nil); err != nil {
 		t.Fatal(err)
@@ -118,9 +128,9 @@ func (a *asked) callWith(t *testing.T, name string, arguments map[string]any) st
 	return refusal.Text
 }
 
-// With Ask, the tools a read-only server leaves out are there, and each call of one waits for the person at the client: a yes runs it, anything
-// else does not, and a client with no way to ask is refused. A tool that only reads is never asked about. It is so on the newest protocol, where
-// the question is the call's answer, and on an older one, where the server asks the client itself.
+// With Ask, each call of a write or delete tool waits for the person at the client: a yes runs it, anything else does not, and a client with no
+// way to ask is refused. A tool that only reads is never asked about. It is so on the newest protocol, where the question is the call's answer,
+// and on an older one, where the server sends the client the question itself.
 func TestAskPutsAWriteToThePerson(t *testing.T) {
 	t.Parallel()
 
@@ -158,6 +168,10 @@ func TestAskPutsAWriteToThePerson(t *testing.T) {
 			if len(a.asked) != wantAsked {
 				t.Fatalf("%v, the user says %q: asked %q, want %d questions", versions, c.say, a.asked, wantAsked)
 			}
+			// an older client knows nothing of a question in an answer: the server has to send it one
+			if wantSent := int64(wantAsked * len(versions)); a.sent.Load() != wantSent {
+				t.Errorf("%v, the user says %q: the server sent the client %d questions of its own, want %d", versions, c.say, a.sent.Load(), wantSent)
+			}
 			if want := []string{"thing_set " + c.ended, "thing_delete " + c.ended}; !slices.Equal(a.ended, want) {
 				t.Errorf("%v, the user says %q: the write lines say %q, want %q", versions, c.say, a.ended, want)
 			}
@@ -165,8 +179,8 @@ func TestAskPutsAWriteToThePerson(t *testing.T) {
 	}
 }
 
-// The person is told which server asks and the tool, what it was called with, an argument to a line and a credential hidden, then the first
-// sentence of what the tool does and what is at stake.
+// The person is told which server asks, by its title if it has one, and the tool, what it was called with, an argument to a line and a credential
+// hidden, then the first sentence of what the tool does and what is at stake.
 func TestAskSaysWhatIsAsked(t *testing.T) {
 	t.Parallel()
 
@@ -183,6 +197,10 @@ func TestAskSaysWhatIsAsked(t *testing.T) {
 		}
 	}
 
+	if _, name, err := saysOfItself(mcp.NewServer(&mcp.Implementation{Name: "t", Title: "The Thing Server", Version: "0"}, nil)); err != nil || name != "The Thing Server" {
+		t.Errorf("a server with a title is named %q (%v), want its title", name, err)
+	}
+
 	if got := question("", pending{name: "thing_set"}, "", "").Message; got != "Run thing_set?" {
 		t.Errorf("a server with no name, a tool that says nothing of itself and a call with no arguments asks %q", got)
 	}
@@ -193,8 +211,8 @@ func TestAskSaysWhatIsAsked(t *testing.T) {
 func TestBeforeAsk(t *testing.T) {
 	t.Parallel()
 
-	cfg := Config{Confirm: "confirm", BeforeAsk: map[string]func(AskedCall) (AskedCall, error){
-		"thing_set": func(call AskedCall) (AskedCall, error) {
+	cfg := Config{Confirm: "confirm", BeforeAsk: map[string]func(context.Context, AskedCall) (AskedCall, error){
+		"thing_set": func(_ context.Context, call AskedCall) (AskedCall, error) {
 			var sent thingIn
 			if err := json.Unmarshal(call.Arguments, &sent); err != nil {
 				return call, err
@@ -238,9 +256,47 @@ func TestBeforeAsk(t *testing.T) {
 		}
 	}
 
-	r := New(Config{BeforeAsk: map[string]func(AskedCall) (AskedCall, error){"thing_gone": func(call AskedCall) (AskedCall, error) { return call, nil }}})
+	r := New(Config{BeforeAsk: map[string]func(context.Context, AskedCall) (AskedCall, error){"thing_gone": func(_ context.Context, call AskedCall) (AskedCall, error) { return call, nil }}})
 	if _, err := r.Register(mcp.NewServer(&mcp.Implementation{Name: "t", Version: "0"}, &mcp.ServerOptions{Capabilities: server.FixedTools()}), Selection{}); err == nil || !strings.Contains(err.Error(), "thing_gone") {
 		t.Errorf("a say for a tool that does not exist: %v, want it refused by name", err)
+	}
+}
+
+// A call the tool would not take is refused before anyone is asked, in the words it would be refused in after: an argument the tool does not
+// have, one of the wrong kind, and one it needs left out. The tool does not run, and neither does its say.
+func TestAskChecksTheArgumentsFirst(t *testing.T) {
+	t.Parallel()
+
+	said := 0
+	cfg := Config{BeforeAsk: map[string]func(context.Context, AskedCall) (AskedCall, error){"thing_set": func(_ context.Context, call AskedCall) (AskedCall, error) {
+		said++
+
+		return call, nil
+	}}}
+	for name, c := range map[string]struct {
+		arguments map[string]any
+		refused   string
+	}{
+		"an argument it does not have":  {map[string]any{"name": "one", "bogus": 1}, "thing_set takes name, token, dry_run, confirm and set"},
+		"an argument of the wrong kind": {map[string]any{"name": 7}, `validating "arguments"`},
+		"a needed argument left out":    {map[string]any{"token": madeUpToken}, `validating "arguments"`},
+	} {
+		a := askingServer(t, cfg, Selection{Ask: true}, nil, "accept")
+
+		if refused := a.callWith(t, "thing_set", c.arguments); !strings.Contains(refused, c.refused) || len(a.asked) != 0 || a.ran["thing_set"].Load() != 0 {
+			t.Errorf("%s: refused %q, asked %q, ran %d times; want it refused with %q and no one asked", name, refused, a.asked, a.ran["thing_set"].Load(), c.refused)
+		}
+		if !slices.Equal(a.ended, []string{"thing_set " + outcomeRefused}) {
+			t.Errorf("%s: the write line said %v, want one call refused", name, a.ended)
+		}
+	}
+	if said != 0 {
+		t.Errorf("the tool's say ran %d times for calls it would not take", said)
+	}
+
+	a := askingServer(t, cfg, Selection{Ask: true}, nil, "accept")
+	if refused := a.call(t, "thing_set"); refused != "" || len(a.asked) != 1 || a.ran["thing_set"].Load() != 1 {
+		t.Errorf("a call it takes: refused %q, asked %d times, ran %d times; want it asked about once and run once", refused, len(a.asked), a.ran["thing_set"].Load())
 	}
 }
 
@@ -390,7 +446,9 @@ func TestAYesIsToOneCall(t *testing.T) {
 	session := sessionThatCanAsk(t)
 	yes := mcp.InputResponseMap{askedAs: &mcp.ElicitResult{Action: "accept"}}
 	put := func(call *mcp.CallToolParamsRaw) *mcp.CallToolResult {
-		answer, _ := asks.put(p, session, call, "", "")
+		// as a call on the newest protocol says of itself: it is the one that carries a question in an answer
+		call.Meta = mcp.Meta{mcp.MetaKeyProtocolVersion: "2026-07-28"}
+		answer, _ := asks.put(t.Context(), p, session, call, "", "")
 
 		return answer
 	}
