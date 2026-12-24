@@ -1,4 +1,4 @@
-## Unreleased
+## v0.10.0 (2026-12-23)
 
 - **MCP servers speak the newest protocol over HTTP.** They keep no session between requests, and older clients are served as before.
 - **A server can ask the person before a write or delete.** With `Selection.Ask`, each call of one waits for a yes.
