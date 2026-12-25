@@ -118,17 +118,20 @@ func TestRegisterByKind(t *testing.T) {
 	t.Parallel()
 
 	every := []string{"item_get", "item_send", "item_set_state", "library_create", "library_export", "library_get", "library_list", "library_scan", "user_list", "user_next_up"}
-	if got := register(t, Selection{}); !slices.Equal(got, every) {
-		t.Errorf("with nothing asked for = %v, want every tool but the one that deletes", got)
+	if got := register(t, Selection{EnableWrite: true}); !slices.Equal(got, every) {
+		t.Errorf("with writes on = %v, want every tool but the one that deletes", got)
 	}
-	if got := register(t, Selection{EnableDelete: true}); !slices.Contains(got, "item_delete") || len(got) != len(every)+1 {
+	if got := register(t, Selection{EnableWrite: true, EnableDelete: true}); !slices.Contains(got, "item_delete") || len(got) != len(every)+1 {
 		t.Errorf("with the delete tools = %v", got)
 	}
 	reads := []string{"item_get", "library_export", "library_get", "library_list", "user_list", "user_next_up"}
-	for _, sel := range []Selection{{ReadOnly: true}, {ReadOnly: true, EnableDelete: true}} {
-		if got := register(t, sel); !slices.Equal(got, reads) {
-			t.Errorf("%+v = %v, want the read tools alone", sel, got)
-		}
+	if got := register(t, Selection{}); !slices.Equal(got, reads) {
+		t.Errorf("with nothing asked for = %v, want the read tools alone", got)
+	}
+
+	// a delete is a change, so deletes with no writes is a contradiction, and refused
+	if _, err := newRegistry(config()).Describe(Selection{EnableDelete: true}); err == nil || !strings.Contains(err.Error(), "until writes are turned on") {
+		t.Errorf("deletes on a server that only reads: %v, want it refused", err)
 	}
 }
 
@@ -152,19 +155,19 @@ func TestToolsets(t *testing.T) {
 		{[]string{"user"}, []string{"item_get", "library_get", "library_list", "user_list", "user_next_up"}},
 		{[]string{"", " "}, []string{"item_get", "item_send", "item_set_state", "library_create", "library_export", "library_get", "library_list", "library_scan", "user_list", "user_next_up"}},
 	} {
-		if got := register(t, Selection{Toolsets: tc.asked}); !slices.Equal(got, tc.want) {
+		if got := register(t, Selection{EnableWrite: true, Toolsets: tc.asked}); !slices.Equal(got, tc.want) {
 			t.Errorf("toolsets %q = %v, want %v", tc.asked, got, tc.want)
 		}
 	}
 	// a set still answers to the kinds
-	if got := register(t, Selection{Toolsets: []string{"admin"}, EnableDelete: true, ReadOnly: true}); !slices.Equal(got, []string{"item_get", "library_export", "library_get", "library_list"}) {
-		t.Errorf("admin, read-only = %v", got)
+	if got := register(t, Selection{Toolsets: []string{"admin"}}); !slices.Equal(got, []string{"item_get", "library_export", "library_get", "library_list"}) {
+		t.Errorf("admin, only reading = %v", got)
 	}
-	if got := register(t, Selection{Toolsets: []string{"admin"}, EnableDelete: true}); !slices.Contains(got, "item_delete") {
+	if got := register(t, Selection{EnableWrite: true, Toolsets: []string{"admin"}, EnableDelete: true}); !slices.Contains(got, "item_delete") {
 		t.Errorf("admin with the delete tools = %v", got)
 	}
 
-	if msg := refused(t, Selection{Toolsets: []string{"watchin"}}); msg != `unknown toolset "watchin" (sets: all, admin, core, watching; or a resource family: item, library, user)` {
+	if msg := refused(t, Selection{EnableWrite: true, Toolsets: []string{"watchin"}}); msg != `unknown toolset "watchin" (sets: all, admin, core, watching; or a resource family: item, library, user)` {
 		t.Errorf("an unknown toolset = %q", msg)
 	}
 	r := newRegistry(config())
@@ -186,23 +189,23 @@ func TestToolsets(t *testing.T) {
 func TestAllowAndDeny(t *testing.T) {
 	t.Parallel()
 
-	if got := register(t, Selection{Allow: []string{"essential"}}); !slices.Equal(got, []string{"item_get", "item_set_state", "library_list", "user_next_up"}) {
+	if got := register(t, Selection{EnableWrite: true, Allow: []string{"essential"}}); !slices.Equal(got, []string{"item_get", "item_set_state", "library_list", "user_next_up"}) {
 		t.Errorf("essential = %v", got)
 	}
 	// no core is added to an allow list: user_list alone is one tool
-	if got := register(t, Selection{Allow: []string{"user_list"}}); !slices.Equal(got, []string{"user_list"}) {
+	if got := register(t, Selection{EnableWrite: true, Allow: []string{"user_list"}}); !slices.Equal(got, []string{"user_list"}) {
 		t.Errorf("user_list alone = %v", got)
 	}
-	if got := register(t, Selection{Allow: []string{"library_*,user_list"}, Deny: []string{"*_scan"}}); !slices.Equal(got, []string{"library_create", "library_export", "library_get", "library_list", "user_list"}) {
+	if got := register(t, Selection{EnableWrite: true, Allow: []string{"library_*,user_list"}, Deny: []string{"*_scan"}}); !slices.Equal(got, []string{"library_create", "library_export", "library_get", "library_list", "user_list"}) {
 		t.Errorf("library_* and user_list, less *_scan = %v", got)
 	}
-	if got := register(t, Selection{Deny: []string{"*_delete", "item_*"}, EnableDelete: true}); slices.ContainsFunc(got, func(n string) bool { return strings.HasPrefix(n, "item_") }) {
+	if got := register(t, Selection{EnableWrite: true, Deny: []string{"*_delete", "item_*"}, EnableDelete: true}); slices.ContainsFunc(got, func(n string) bool { return strings.HasPrefix(n, "item_") }) {
 		t.Errorf("with item_* denied = %v", got)
 	}
-	if msg := refused(t, Selection{Allow: []string{"bogus_*"}}); !strings.HasPrefix(msg, `allow-tools pattern "bogus_*" matches no tool (have: library_list, library_get, `) {
+	if msg := refused(t, Selection{EnableWrite: true, Allow: []string{"bogus_*"}}); !strings.HasPrefix(msg, `allow-tools pattern "bogus_*" matches no tool (have: library_list, library_get, `) {
 		t.Errorf("an allow pattern that matches nothing = %q", msg)
 	}
-	if msg := refused(t, Selection{Deny: []string{"nope"}}); !strings.HasPrefix(msg, `deny-tools pattern "nope" matches no tool`) {
+	if msg := refused(t, Selection{EnableWrite: true, Deny: []string{"nope"}}); !strings.HasPrefix(msg, `deny-tools pattern "nope" matches no tool`) {
 		t.Errorf("a deny pattern that matches nothing = %q", msg)
 	}
 }
@@ -217,18 +220,18 @@ func TestAnAllowListBesideToolsets(t *testing.T) {
 		sel  Selection
 		want []string
 	}{
-		"a tool of another set":                       {Selection{Toolsets: []string{"core"}, Allow: []string{"library_scan"}}, []string{"item_get", "library_get", "library_list", "library_scan"}},
-		"a pattern reaching other sets":               {Selection{Toolsets: []string{"core"}, Allow: []string{"user_*"}}, []string{"item_get", "library_get", "library_list", "user_list", "user_next_up"}},
-		"the preset beside core":                      {Selection{Toolsets: []string{"core"}, Allow: []string{"essential"}}, []string{"item_get", "item_set_state", "library_get", "library_list", "user_next_up"}},
-		"the preset beside its own set":               {Selection{Toolsets: []string{"watching"}, Allow: []string{"essential"}}, []string{"item_get", "item_set_state", "library_get", "library_list", "user_list", "user_next_up"}},
-		"a pattern the set already holds":             {Selection{Toolsets: []string{"core"}, Allow: []string{"library_get"}}, []string{"item_get", "library_get", "library_list"}},
-		"a pattern beside a set no longer narrows it": {Selection{Toolsets: []string{"core"}, Allow: []string{"library_*"}}, []string{"item_get", "library_create", "library_export", "library_get", "library_list", "library_scan"}},
-		"a deny list narrows a set":                   {Selection{Toolsets: []string{"core"}, Deny: []string{"item_*"}}, []string{"library_get", "library_list"}},
-		"a deny list takes out what was allowed":      {Selection{Toolsets: []string{"core"}, Allow: []string{"user_*"}, Deny: []string{"user_list"}}, []string{"item_get", "library_get", "library_list", "user_next_up"}},
-		"every set, and a tool as well":               {Selection{Toolsets: []string{"all"}, Allow: []string{"user_list"}, EnableDelete: true}, []string{"item_delete", "item_get", "item_send", "item_set_state", "library_create", "library_export", "library_get", "library_list", "library_scan", "user_list", "user_next_up"}},
-		"a delete tool allowed by name stays out":     {Selection{Toolsets: []string{"core"}, Allow: []string{"item_delete"}}, []string{"item_get", "library_get", "library_list"}},
-		"a delete tool allowed, with deletes on":      {Selection{Toolsets: []string{"core"}, Allow: []string{"item_delete"}, EnableDelete: true}, []string{"item_delete", "item_get", "library_get", "library_list"}},
-		"a write tool allowed in a read-only session": {Selection{Toolsets: []string{"core"}, Allow: []string{"library_scan,user_list"}, ReadOnly: true}, []string{"item_get", "library_get", "library_list", "user_list"}},
+		"a tool of another set":                       {Selection{EnableWrite: true, Toolsets: []string{"core"}, Allow: []string{"library_scan"}}, []string{"item_get", "library_get", "library_list", "library_scan"}},
+		"a pattern reaching other sets":               {Selection{EnableWrite: true, Toolsets: []string{"core"}, Allow: []string{"user_*"}}, []string{"item_get", "library_get", "library_list", "user_list", "user_next_up"}},
+		"the preset beside core":                      {Selection{EnableWrite: true, Toolsets: []string{"core"}, Allow: []string{"essential"}}, []string{"item_get", "item_set_state", "library_get", "library_list", "user_next_up"}},
+		"the preset beside its own set":               {Selection{EnableWrite: true, Toolsets: []string{"watching"}, Allow: []string{"essential"}}, []string{"item_get", "item_set_state", "library_get", "library_list", "user_list", "user_next_up"}},
+		"a pattern the set already holds":             {Selection{EnableWrite: true, Toolsets: []string{"core"}, Allow: []string{"library_get"}}, []string{"item_get", "library_get", "library_list"}},
+		"a pattern beside a set no longer narrows it": {Selection{EnableWrite: true, Toolsets: []string{"core"}, Allow: []string{"library_*"}}, []string{"item_get", "library_create", "library_export", "library_get", "library_list", "library_scan"}},
+		"a deny list narrows a set":                   {Selection{EnableWrite: true, Toolsets: []string{"core"}, Deny: []string{"item_*"}}, []string{"library_get", "library_list"}},
+		"a deny list takes out what was allowed":      {Selection{EnableWrite: true, Toolsets: []string{"core"}, Allow: []string{"user_*"}, Deny: []string{"user_list"}}, []string{"item_get", "library_get", "library_list", "user_next_up"}},
+		"every set, and a tool as well":               {Selection{EnableWrite: true, Toolsets: []string{"all"}, Allow: []string{"user_list"}, EnableDelete: true}, []string{"item_delete", "item_get", "item_send", "item_set_state", "library_create", "library_export", "library_get", "library_list", "library_scan", "user_list", "user_next_up"}},
+		"a delete tool allowed by name stays out":     {Selection{EnableWrite: true, Toolsets: []string{"core"}, Allow: []string{"item_delete"}}, []string{"item_get", "library_get", "library_list"}},
+		"a delete tool allowed, with deletes on":      {Selection{EnableWrite: true, Toolsets: []string{"core"}, Allow: []string{"item_delete"}, EnableDelete: true}, []string{"item_delete", "item_get", "library_get", "library_list"}},
+		"a write tool allowed in a read-only session": {Selection{Toolsets: []string{"core"}, Allow: []string{"library_scan,user_list"}}, []string{"item_get", "library_get", "library_list", "user_list"}},
 	} {
 		if got := register(t, c.sel); !slices.Equal(got, c.want) {
 			t.Errorf("%s: %+v registered %v, want %v", name, c.sel, got, c.want)
@@ -236,7 +239,7 @@ func TestAnAllowListBesideToolsets(t *testing.T) {
 	}
 
 	// a name that reaches no tool at all is still refused beside a set
-	if msg := refused(t, Selection{Toolsets: []string{"core"}, Allow: []string{"bogus"}}); !strings.HasPrefix(msg, `allow-tools pattern "bogus" matches no tool`) {
+	if msg := refused(t, Selection{EnableWrite: true, Toolsets: []string{"core"}, Allow: []string{"bogus"}}); !strings.HasPrefix(msg, `allow-tools pattern "bogus" matches no tool`) {
 		t.Errorf("a name that matches nothing, beside core = %q", msg)
 	}
 }
@@ -249,12 +252,12 @@ func TestAnAllowListThatNamesNothing(t *testing.T) {
 
 	cfg := config()
 	cfg.Essential = nil
-	got, err := newRegistry(cfg).Register(mcp.NewServer(&mcp.Implementation{Name: "t", Version: "0"}, nil), Selection{Allow: []string{"essential"}})
+	got, err := newRegistry(cfg).Register(mcp.NewServer(&mcp.Implementation{Name: "t", Version: "0"}, nil), Selection{EnableWrite: true, Allow: []string{"essential"}})
 	if err != nil || len(got) != 0 {
 		t.Errorf("an empty preset registered %v (%v), want no tool", got, err)
 	}
 
-	if got := register(t, Selection{Allow: []string{" , "}}); len(got) != 10 {
+	if got := register(t, Selection{EnableWrite: true, Allow: []string{" , "}}); len(got) != 10 {
 		t.Errorf("an allow list of blanks registered %d tools, want all ten that need no delete gate, as with no list", len(got))
 	}
 }
@@ -264,7 +267,7 @@ func TestAnAllowListThatNamesNothing(t *testing.T) {
 func TestDescribe(t *testing.T) {
 	t.Parallel()
 
-	for _, sel := range []Selection{{}, {ReadOnly: true}, {EnableDelete: true}, {Toolsets: []string{"watching"}}, {Allow: []string{"essential"}, Deny: []string{"item_*"}}} {
+	for _, sel := range []Selection{{}, {EnableWrite: true}, {EnableWrite: true, EnableDelete: true}, {EnableWrite: true, Toolsets: []string{"watching"}}, {EnableWrite: true, Allow: []string{"essential"}, Deny: []string{"item_*"}}} {
 		got, err := newRegistry(config()).Describe(sel)
 		if err != nil {
 			t.Fatalf("%+v: %v", sel, err)
@@ -278,7 +281,7 @@ func TestDescribe(t *testing.T) {
 		}
 	}
 
-	got, err := newRegistry(config()).Describe(Selection{EnableDelete: true})
+	got, err := newRegistry(config()).Describe(Selection{EnableWrite: true, EnableDelete: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -295,7 +298,7 @@ func TestDescribe(t *testing.T) {
 			t.Errorf("%s = %+v, want %+v", name, by[name], want)
 		}
 	}
-	if _, err := newRegistry(config()).Describe(Selection{Allow: []string{"bogus"}}); err == nil {
+	if _, err := newRegistry(config()).Describe(Selection{EnableWrite: true, Allow: []string{"bogus"}}); err == nil {
 		t.Error("Describe took a pattern that matches nothing")
 	}
 }
@@ -306,7 +309,7 @@ func TestDescribe(t *testing.T) {
 func TestAnnotations(t *testing.T) {
 	t.Parallel()
 
-	cs := connect(t, newRegistry(config()), Selection{EnableDelete: true})
+	cs := connect(t, newRegistry(config()), Selection{EnableWrite: true, EnableDelete: true})
 	listed, err := cs.ListTools(t.Context(), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -351,7 +354,7 @@ func TestInstallsIsOpenWorld(t *testing.T) {
 
 	cfg := config()
 	cfg.Hints["library_scan"] = Hints{Idempotent: true, Installs: true}
-	listed, err := connect(t, newRegistry(cfg), Selection{}).ListTools(t.Context(), nil)
+	listed, err := connect(t, newRegistry(cfg), Selection{EnableWrite: true}).ListTools(t.Context(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -449,7 +452,7 @@ func TestAServedToolSendsEmptyListsAndSurvivesAPanic(t *testing.T) {
 	Add(r, Read, &mcp.Tool{Name: "zzyzx_list"}, func(context.Context, *mcp.CallToolRequest, none) (*mcp.CallToolResult, listOut, error) {
 		return nil, listOut{}, nil
 	})
-	cs := connect(t, r, Selection{})
+	cs := connect(t, r, Selection{EnableWrite: true})
 
 	res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "zzyzx_panic", Arguments: map[string]any{}})
 	if err != nil || !res.IsError {
@@ -538,7 +541,7 @@ func things(t *testing.T) (cs *mcp.ClientSession, written func() []string) {
 		return nil, none{}, nil
 	})
 
-	return connect(t, r, Selection{EnableDelete: true}), func() []string {
+	return connect(t, r, Selection{EnableWrite: true, EnableDelete: true}), func() []string {
 		mu.Lock()
 		defer mu.Unlock()
 
@@ -724,7 +727,7 @@ func dirtyTools(t *testing.T, cfg Config) (*Registry, *mcp.ClientSession) {
 		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "found " + dirty}}}, none{}, nil
 	})
 
-	return r, connect(t, r, Selection{})
+	return r, connect(t, r, Selection{EnableWrite: true})
 }
 
 // read is what thing_read answered, decoded.
@@ -893,7 +896,7 @@ func saving(t *testing.T, cfg Config, fails func(thingSaveIn) error) (cs *mcp.Cl
 		return nil, none{}, nil
 	})
 
-	return connect(t, r, Selection{}), func() []string {
+	return connect(t, r, Selection{EnableWrite: true}), func() []string {
 		mu.Lock()
 		defer mu.Unlock()
 
@@ -1052,7 +1055,7 @@ func TestARefusalDoesNotRepeatACredential(t *testing.T) {
 	Add(r, Write, &mcp.Tool{Name: "token_set", Description: "sets a token's name", InputSchema: &jsonschema.Schema{Type: "object", Properties: map[string]*jsonschema.Schema{"name": {Type: "string", Pattern: "^[a-z]+$"}, "token": {Type: "string", Pattern: "^[a-z]+$"}}}}, func(context.Context, *mcp.CallToolRequest, tokenIn) (*mcp.CallToolResult, none, error) {
 		return nil, none{}, nil
 	})
-	cs := connect(t, r, Selection{})
+	cs := connect(t, r, Selection{EnableWrite: true})
 
 	for _, c := range []struct {
 		arguments   map[string]any
@@ -1212,7 +1215,7 @@ func TestAFailureIsReadWithoutAnAddressesSecrets(t *testing.T) {
 	Add(r, Write, &mcp.Tool{Name: "thing_break", Description: "fails"}, func(context.Context, *mcp.CallToolRequest, none) (*mcp.CallToolResult, none, error) {
 		return nil, none{}, fmt.Errorf("Get %q: no such host", quoted)
 	})
-	cs := connect(t, r, Selection{})
+	cs := connect(t, r, Selection{EnableWrite: true})
 
 	for _, test := range []struct{ tool, how, want string }{
 		{"thing_quote", "error", "Uri didn't match expected pattern: " + shown + " try again (1/2)"},
@@ -1314,7 +1317,7 @@ func TestAServersOwnWordsAreAnsweredWithoutAnAddressesSecrets(t *testing.T) {
 					Extra:    map[string]any{"home": quoted, "settings": map[string]any{"baseUrl": quoted, "guid": quoted, "port": 9117, "tags": []any{quoted}}},
 				}}}, nil
 			})
-			cs := connect(t, r, Selection{})
+			cs := connect(t, r, Selection{EnableWrite: true})
 
 			res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "thing_probe"})
 			if err != nil || res.IsError {

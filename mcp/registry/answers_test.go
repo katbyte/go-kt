@@ -95,7 +95,7 @@ func TestAFaultyAnswerDescription(t *testing.T) {
 	}
 
 	srv := mcp.NewServer(&mcp.Implementation{Name: "t", Version: "0"}, &mcp.ServerOptions{Capabilities: server.FixedTools()})
-	if _, err := faulty(Config{}).Register(srv, Selection{}); err == nil || !strings.Contains(err.Error(), "note_bad") {
+	if _, err := faulty(Config{}).Register(srv, Selection{EnableWrite: true}); err == nil || !strings.Contains(err.Error(), "note_bad") {
 		t.Errorf("registering it = %v, want an error naming it", err)
 	}
 	if err := faulty(Config{SchemasOnFirstCall: true}).CheckSchemas(); err == nil || !strings.Contains(err.Error(), "note_bad") {

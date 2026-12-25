@@ -147,7 +147,7 @@ func TestAskPutsAWriteToThePerson(t *testing.T) {
 			{"cancel", 0, "did not say yes", outcomeDeclined},
 			{"", 0, "cannot ask its user", outcomeRefused},
 		} {
-			a := askingServer(t, Config{}, Selection{EnableDelete: true, Ask: true}, versions, c.say)
+			a := askingServer(t, Config{}, Selection{EnableWrite: true, EnableDelete: true, Ask: true}, versions, c.say)
 			if got := a.cs.InitializeResult().ProtocolVersion; len(versions) > 0 && got != versions[0] {
 				t.Fatalf("the client is on %s, want %s", got, versions[0])
 			}
@@ -186,7 +186,7 @@ func TestAskPutsAWriteToThePerson(t *testing.T) {
 func TestAskSaysWhatIsAsked(t *testing.T) {
 	t.Parallel()
 
-	a := askingServer(t, Config{}, Selection{EnableDelete: true, Ask: true}, nil, "accept")
+	a := askingServer(t, Config{}, Selection{EnableWrite: true, EnableDelete: true, Ask: true}, nil, "accept")
 	a.call(t, "thing_set")
 	a.call(t, "thing_delete")
 
@@ -247,7 +247,7 @@ func TestBeforeAsk(t *testing.T) {
 		{"risk", true, "Only this call does that.", "", 1},
 		{"refuse", true, "", "not while deletes are off", 0},
 	} {
-		a := askingServer(t, cfg, Selection{Ask: true}, nil, "accept")
+		a := askingServer(t, cfg, Selection{EnableWrite: true, Ask: true}, nil, "accept")
 
 		refused := a.callWith(t, "thing_set", map[string]any{"name": c.name, "confirm": c.confirm})
 		if asked := strings.Join(a.asked, ""); (asked != "") != (c.asked != "") || !strings.Contains(asked, c.asked) || !strings.Contains(refused, c.refused) || (refused != "") != (c.refused != "") || a.ran["thing_set"].Load() != c.runs {
@@ -259,7 +259,7 @@ func TestBeforeAsk(t *testing.T) {
 	}
 
 	r := New(Config{BeforeAsk: map[string]func(context.Context, AskedCall) (AskedCall, error){"thing_gone": func(_ context.Context, call AskedCall) (AskedCall, error) { return call, nil }}})
-	if _, err := r.Register(mcp.NewServer(&mcp.Implementation{Name: "t", Version: "0"}, &mcp.ServerOptions{Capabilities: server.FixedTools()}), Selection{}); err == nil || !strings.Contains(err.Error(), "thing_gone") {
+	if _, err := r.Register(mcp.NewServer(&mcp.Implementation{Name: "t", Version: "0"}, &mcp.ServerOptions{Capabilities: server.FixedTools()}), Selection{EnableWrite: true}); err == nil || !strings.Contains(err.Error(), "thing_gone") {
 		t.Errorf("a say for a tool that does not exist: %v, want it refused by name", err)
 	}
 }
@@ -283,7 +283,7 @@ func TestAskChecksTheArgumentsFirst(t *testing.T) {
 		"an argument of the wrong kind": {map[string]any{"name": 7}, `validating "arguments"`},
 		"a needed argument left out":    {map[string]any{"token": madeUpToken}, `validating "arguments"`},
 	} {
-		a := askingServer(t, cfg, Selection{Ask: true}, nil, "accept")
+		a := askingServer(t, cfg, Selection{EnableWrite: true, Ask: true}, nil, "accept")
 
 		if refused := a.callWith(t, "thing_set", c.arguments); !strings.Contains(refused, c.refused) || len(a.asked) != 0 || a.ran["thing_set"].Load() != 0 {
 			t.Errorf("%s: refused %q, asked %q, ran %d times; want it refused with %q and no one asked", name, refused, a.asked, a.ran["thing_set"].Load(), c.refused)
@@ -296,7 +296,7 @@ func TestAskChecksTheArgumentsFirst(t *testing.T) {
 		t.Errorf("the tool's say ran %d times for calls it would not take", said)
 	}
 
-	a := askingServer(t, cfg, Selection{Ask: true}, nil, "accept")
+	a := askingServer(t, cfg, Selection{EnableWrite: true, Ask: true}, nil, "accept")
 	if refused := a.call(t, "thing_set"); refused != "" || len(a.asked) != 1 || a.ran["thing_set"].Load() != 1 {
 		t.Errorf("a call it takes: refused %q, asked %d times, ran %d times; want it asked about once and run once", refused, len(a.asked), a.ran["thing_set"].Load())
 	}
@@ -307,7 +307,7 @@ func TestAskChecksTheArgumentsFirst(t *testing.T) {
 func TestAskShowsAFreeFormArgument(t *testing.T) {
 	t.Parallel()
 
-	a := askingServer(t, Config{}, Selection{EnableDelete: true, Ask: true}, nil, "accept")
+	a := askingServer(t, Config{}, Selection{EnableWrite: true, EnableDelete: true, Ask: true}, nil, "accept")
 	a.callWith(t, "thing_set", map[string]any{"name": "host", "set": map[string]any{"apiKey": madeUpToken, "port": 8990}})
 
 	if want := "name: host\nset.apiKey: (hidden)\nset.port: 8990\n"; len(a.asked) != 1 || !strings.Contains(a.asked[0], want) {
@@ -319,7 +319,7 @@ func TestAskShowsAFreeFormArgument(t *testing.T) {
 func TestAskShowsAnArgumentTheServerShows(t *testing.T) {
 	t.Parallel()
 
-	a := askingServer(t, Config{ShownArguments: map[string][]string{"thing_set": {"token"}}}, Selection{EnableDelete: true, Ask: true}, nil, "accept")
+	a := askingServer(t, Config{ShownArguments: map[string][]string{"thing_set": {"token"}}}, Selection{EnableWrite: true, EnableDelete: true, Ask: true}, nil, "accept")
 	a.callWith(t, "thing_set", map[string]any{"name": "host", "token": "nightly"})
 	a.callWith(t, "thing_delete", map[string]any{"name": "host", "token": "nightly"})
 
@@ -393,7 +393,7 @@ func TestAskLeavesAPreviewAlone(t *testing.T) {
 		{"a dry run on a server that names no such argument", Config{}, map[string]any{"name": "one", "dry_run": true}, true},
 		{"no confirm on a server that names no such argument", Config{}, map[string]any{"name": "one"}, true},
 	} {
-		a := askingServer(t, c.cfg, Selection{EnableDelete: true, Ask: true}, nil, "decline")
+		a := askingServer(t, c.cfg, Selection{EnableWrite: true, EnableDelete: true, Ask: true}, nil, "decline")
 
 		refused := a.callWith(t, "thing_delete", c.arguments)
 		if asked := len(a.asked) == 1; asked != c.asked || (refused != "") != c.asked || a.ran["thing_delete"].Load() == 1 == c.asked {
@@ -417,11 +417,11 @@ func TestAskIsForTheWritesAndDeletesThatAreThere(t *testing.T) {
 		tools []string
 		asks  []string
 	}{
-		{"writing, asking", Selection{Ask: true}, []string{"thing_get", "thing_set"}, []string{"thing_set"}},
-		{"writing and deleting, asking", Selection{EnableDelete: true, Ask: true}, every, []string{"thing_delete", "thing_set"}},
-		{"writing and deleting", Selection{EnableDelete: true}, every, nil},
-		{"read-only", Selection{ReadOnly: true}, []string{"thing_get"}, nil},
-		{"asking, less a tool denied", Selection{EnableDelete: true, Ask: true, Deny: []string{"thing_delete"}}, []string{"thing_get", "thing_set"}, []string{"thing_set"}},
+		{"writing, asking", Selection{EnableWrite: true, Ask: true}, []string{"thing_get", "thing_set"}, []string{"thing_set"}},
+		{"writing and deleting, asking", Selection{EnableWrite: true, EnableDelete: true, Ask: true}, every, []string{"thing_delete", "thing_set"}},
+		{"writing and deleting", Selection{EnableWrite: true, EnableDelete: true}, every, nil},
+		{"read-only", Selection{}, []string{"thing_get"}, nil},
+		{"asking, less a tool denied", Selection{EnableWrite: true, EnableDelete: true, Ask: true, Deny: []string{"thing_delete"}}, []string{"thing_get", "thing_set"}, []string{"thing_set"}},
 	} {
 		r := New(Config{})
 		for name, kind := range map[string]Kind{"thing_get": Read, "thing_set": Write, "thing_delete": Delete} {
@@ -430,7 +430,7 @@ func TestAskIsForTheWritesAndDeletesThatAreThere(t *testing.T) {
 			})
 		}
 
-		if _, err := r.Describe(Selection{ReadOnly: true, Ask: true}); err == nil || !strings.Contains(err.Error(), "nothing to ask about") {
+		if _, err := r.Describe(Selection{Ask: true}); err == nil || !strings.Contains(err.Error(), "nothing to ask about") {
 			t.Errorf("asking on a server that only reads: %v, want it refused", err)
 		}
 
@@ -501,7 +501,7 @@ func TestAskOverHTTP(t *testing.T) {
 		})
 
 		srv := mcp.NewServer(&mcp.Implementation{Name: "t", Version: "0"}, &mcp.ServerOptions{Capabilities: server.FixedTools(), SupportedProtocolVersions: []string{version}})
-		if _, err := r.Register(srv, Selection{Ask: true}); err != nil {
+		if _, err := r.Register(srv, Selection{EnableWrite: true, Ask: true}); err != nil {
 			t.Fatal(err)
 		}
 		served := httptest.NewServer(server.Handler(srv, server.Options{}))

@@ -1,5 +1,7 @@
 ## Unreleased
 
+- **A server only reads unless `Selection.EnableWrite` is set.** Breaking: it replaces `ReadOnly`, and deletes and asking need it too.
+- **The settings every server shares come from go-kt.** `registry.Flags` and `server.Flags` add them; `--read-only` is gone.
 - **Settings from flags, the environment and one file.** The new `settings` package fills a tool's flags; `--config` names another file.
 
 ## v0.10.0 (2026-12-23)

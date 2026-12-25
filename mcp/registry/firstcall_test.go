@@ -71,7 +71,7 @@ func fixed(t *testing.T, r *Registry) *mcp.Server {
 	t.Helper()
 
 	srv := mcp.NewServer(&mcp.Implementation{Name: "t", Version: "0"}, &mcp.ServerOptions{Capabilities: server.FixedTools()})
-	if _, err := r.Register(srv, Selection{EnableDelete: true}); err != nil {
+	if _, err := r.Register(srv, Selection{EnableWrite: true, EnableDelete: true}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -219,7 +219,7 @@ func TestAFixedToolListCanBeKept(t *testing.T) {
 		{"fixed tools and a time of its own", &mcp.ServerOptions{Capabilities: server.FixedTools(), SetCacheable: own}, 5000},
 	} {
 		srv := mcp.NewServer(&mcp.Implementation{Name: "t", Version: "0"}, c.opts)
-		if _, err := shelves(Config{}, &called).Register(srv, Selection{}); err != nil {
+		if _, err := shelves(Config{}, &called).Register(srv, Selection{EnableWrite: true}); err != nil {
 			t.Fatalf("%s: %v", c.name, err)
 		}
 		cs, _ := connected(t, srv)
@@ -242,13 +242,13 @@ func TestSchemasOnFirstCallNeedFixedTools(t *testing.T) {
 	var called atomic.Int32
 	for name, opts := range map[string]*mcp.ServerOptions{"no options": nil, "its own": {Capabilities: &mcp.ServerCapabilities{Tools: &mcp.ToolCapabilities{ListChanged: true}}}} {
 		srv := mcp.NewServer(&mcp.Implementation{Name: "t", Version: "0"}, opts)
-		if _, err := shelves(Config{SchemasOnFirstCall: true}, &called).Register(srv, Selection{}); err == nil || !strings.Contains(err.Error(), "server.FixedTools()") {
+		if _, err := shelves(Config{SchemasOnFirstCall: true}, &called).Register(srv, Selection{EnableWrite: true}); err == nil || !strings.Contains(err.Error(), "server.FixedTools()") {
 			t.Errorf("a server with %s capabilities = %v, want a refusal naming server.FixedTools()", name, err)
 		}
 	}
 
 	srv := mcp.NewServer(&mcp.Implementation{Name: "t", Version: "0"}, &mcp.ServerOptions{Capabilities: server.FixedTools()})
-	if _, err := shelves(Config{SchemasOnFirstCall: true}, &called).Register(srv, Selection{}); err != nil {
+	if _, err := shelves(Config{SchemasOnFirstCall: true}, &called).Register(srv, Selection{EnableWrite: true}); err != nil {
 		t.Errorf("a server made with server.FixedTools() = %v", err)
 	}
 	for range srv.Sessions() {
@@ -256,7 +256,7 @@ func TestSchemasOnFirstCallNeedFixedTools(t *testing.T) {
 	}
 
 	// tools built at the start never change the list, so need no such server
-	if _, err := shelves(Config{}, &called).Register(mcp.NewServer(&mcp.Implementation{Name: "t", Version: "0"}, nil), Selection{}); err != nil {
+	if _, err := shelves(Config{}, &called).Register(mcp.NewServer(&mcp.Implementation{Name: "t", Version: "0"}, nil), Selection{EnableWrite: true}); err != nil {
 		t.Errorf("tools built at the start = %v", err)
 	}
 }

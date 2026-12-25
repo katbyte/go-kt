@@ -98,7 +98,7 @@ func TestStartingUpStartsTheWait(t *testing.T) {
 		return nil, none{}, nil
 	})
 
-	if _, err := r.Register(mcp.NewServer(&mcp.Implementation{Name: "t", Version: "0"}, nil), Selection{}); err != nil {
+	if _, err := r.Register(mcp.NewServer(&mcp.Implementation{Name: "t", Version: "0"}, nil), Selection{EnableWrite: true}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -125,7 +125,7 @@ func TestAskingStartsTheWait(t *testing.T) {
 		return nil, none{}, nil
 	})
 
-	cs := connect(t, r, Selection{})
+	cs := connect(t, r, Selection{EnableWrite: true})
 	if _, err := cs.ListTools(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
@@ -178,7 +178,7 @@ func TestAToolCallStartsTheWait(t *testing.T) {
 		return nil, none{}, nil
 	})
 
-	cs := connect(t, r, Selection{})
+	cs := connect(t, r, Selection{EnableWrite: true})
 	if _, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "thing_get", Arguments: map[string]any{}}); err != nil {
 		t.Fatal(err)
 	}
