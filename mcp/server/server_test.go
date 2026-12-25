@@ -308,9 +308,10 @@ func TestFlagsFillTheOptions(t *testing.T) {
 	t.Parallel()
 
 	flags := pflag.NewFlagSet("zzyzx-mcp", pflag.ContinueOnError)
-	o := Flags(flags, "zzyzx-mcp", "ZZYZX")
+	o := Options{Name: "zzyzx-mcp", EnvPrefix: "ZZYZX"}
+	Flags(flags, &o)
 	if o.Listen != "" || o.AuthToken != "" || o.AllowNoAuth || o.Name != "zzyzx-mcp" || o.EnvPrefix != "ZZYZX" {
-		t.Errorf("before the command line is read the options are %+v, want stdio and the tool's names", *o)
+		t.Errorf("before the command line is read the options are %+v, want stdio and the tool's names", o)
 	}
 	if usage := flags.Lookup("auth-token").Usage; !strings.Contains(usage, "ZZYZX_AUTH_TOKEN") {
 		t.Errorf("--auth-token says %q, want its variable named", usage)
@@ -319,14 +320,14 @@ func TestFlagsFillTheOptions(t *testing.T) {
 	if err := flags.Parse([]string{"--listen", ":8080"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := CheckAuth(*o); o.Listen != ":8080" || err == nil || !strings.Contains(err.Error(), "ZZYZX_AUTH_TOKEN") {
-		t.Errorf("listening with no token: %+v, %v, want it refused naming the variable", *o, err)
+	if err := CheckAuth(o); o.Listen != ":8080" || err == nil || !strings.Contains(err.Error(), "ZZYZX_AUTH_TOKEN") {
+		t.Errorf("listening with no token: %+v, %v, want it refused naming the variable", o, err)
 	}
 
 	if err := flags.Parse([]string{"--auth-token", "zzyzx", "--allow-no-auth"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := CheckAuth(*o); o.AuthToken != "zzyzx" || !o.AllowNoAuth || err != nil {
-		t.Errorf("with a token: %+v, %v", *o, err)
+	if err := CheckAuth(o); o.AuthToken != "zzyzx" || !o.AllowNoAuth || err != nil {
+		t.Errorf("with a token: %+v, %v", o, err)
 	}
 }

@@ -12,16 +12,17 @@ func TestFlagsFillTheSelection(t *testing.T) {
 	t.Parallel()
 
 	flags := pflag.NewFlagSet("zzyzx-mcp", pflag.ContinueOnError)
-	sel := Flags(flags, "groups of tools: all, core, admin")
+	var sel Selection
+	Flags(flags, &sel, "groups of tools: all, core, admin")
 
 	if sel.EnableWrite || sel.EnableDelete || sel.Ask || sel.Toolsets != nil || sel.Allow != nil || sel.Deny != nil {
-		t.Errorf("before the command line is read the selection is %+v, want it to only read", *sel)
+		t.Errorf("before the command line is read the selection is %+v, want it to only read", sel)
 	}
 	if err := flags.Parse([]string{"--enable-write", "--enable-delete", "--ask", "--toolsets", "core,admin", "--allow-tools", "item_*", "--deny-tools", "*_delete"}); err != nil {
 		t.Fatal(err)
 	}
 	if !sel.EnableWrite || !sel.EnableDelete || !sel.Ask || !slices.Equal(sel.Toolsets, []string{"core", "admin"}) || !slices.Equal(sel.Allow, []string{"item_*"}) || !slices.Equal(sel.Deny, []string{"*_delete"}) {
-		t.Errorf("the selection is %+v", *sel)
+		t.Errorf("the selection is %+v", sel)
 	}
 	if usage := flags.Lookup("toolsets").Usage; usage != "groups of tools: all, core, admin" {
 		t.Errorf("--toolsets says %q, want the server's own words", usage)
