@@ -16,6 +16,7 @@ The small packages every katbyte tool needs, kept in one place instead of copied
 | [`cout`](cout) | console output with colour and quiet, verbose and silent modes |
 | [`httpc`](httpc) | an HTTP client that retries what is safe to retry and keeps credentials out of logs and errors |
 | [`httpd`](httpd) | the HTTP server under a tool's routes, with a health check and a clean stop |
+| [`settings`](settings) | fills a tool's flags from the environment and its settings file |
 | [`version`](version) | the tool's version, set at build time |
 | [`pointer`](pointer) | the value behind a pointer, and a pointer to a value |
 | [`text`](text) | a description's first sentence or first line, and the article a word takes |

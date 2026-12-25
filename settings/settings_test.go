@@ -1,0 +1,286 @@
+package settings
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/spf13/pflag"
+)
+
+// tool is a pretend tool's settings: its flags, and where the rest come from, with a home folder and an environment of the test's own.
+type tool struct {
+	flags *pflag.FlagSet
+	from  From
+	env   map[string]string
+
+	server   string
+	token    string
+	write    bool
+	toolsets []string
+	wait     time.Duration
+}
+
+func newTool(t *testing.T) *tool {
+	t.Helper()
+
+	tl := &tool{flags: pflag.NewFlagSet("zzyzx-mcp", pflag.ContinueOnError), env: map[string]string{}}
+	tl.from = From{Prefix: "ZZYZX", File: ".zzyzx-mcp", Home: t.TempDir(), Getenv: func(name string) (string, bool) {
+		value, set := tl.env[name]
+
+		return value, set
+	}}
+	tl.flags.StringVarP(&tl.server, "server", "s", "", "where it is")
+	tl.flags.StringVar(&tl.token, "auth-token", "", "what to send")
+	tl.flags.BoolVar(&tl.write, "enable-write", false, "change things")
+	tl.flags.StringSliceVar(&tl.toolsets, "toolsets", []string{"core"}, "what to load")
+	tl.flags.DurationVar(&tl.wait, "wait", time.Second, "how long")
+	Flags(tl.flags, tl.from)
+
+	return tl
+}
+
+// homeFile writes the tool's settings file in its home folder.
+func (tl *tool) homeFile(t *testing.T, content string) {
+	t.Helper()
+
+	write(t, filepath.Join(tl.from.Home, tl.from.File), content)
+}
+
+func write(t *testing.T, path, content string) {
+	t.Helper()
+
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// load reads the command line and then everything else.
+func (tl *tool) load(t *testing.T, args ...string) error {
+	t.Helper()
+
+	if err := tl.flags.Parse(args); err != nil {
+		t.Fatal(err)
+	}
+
+	return Load(tl.flags, tl.from)
+}
+
+func TestEnvName(t *testing.T) {
+	t.Parallel()
+
+	if got := (From{Prefix: "HOME_ASSISTANT"}).EnvName("auth-token"); got != "HOME_ASSISTANT_AUTH_TOKEN" {
+		t.Errorf("EnvName = %q", got)
+	}
+}
+
+func TestATypedFlagBeatsTheEnvironmentWhichBeatsTheFile(t *testing.T) {
+	t.Parallel()
+
+	tl := newTool(t)
+	tl.homeFile(t, "SERVER=https://file\nAUTH_TOKEN=from-file\nWAIT=3s\n")
+	tl.env["ZZYZX_SERVER"] = "https://environment"
+	tl.env["ZZYZX_AUTH_TOKEN"] = "from-environment"
+
+	if err := tl.load(t, "-s", "https://typed"); err != nil {
+		t.Fatal(err)
+	}
+	if tl.server != "https://typed" || tl.token != "from-environment" || tl.wait != 3*time.Second || tl.write || !slices.Equal(tl.toolsets, []string{"core"}) {
+		t.Errorf("server %q, token %q, wait %s, write %v, toolsets %v", tl.server, tl.token, tl.wait, tl.write, tl.toolsets)
+	}
+
+	// Changed still says only what was typed
+	if !tl.flags.Changed("server") || tl.flags.Changed("auth-token") || tl.flags.Changed("wait") {
+		t.Error("a setting from the environment or the file was marked as typed, or the typed one was not")
+	}
+}
+
+func TestAFileLineIsSpelledAnyWay(t *testing.T) {
+	t.Parallel()
+
+	tl := newTool(t)
+	tl.homeFile(t, strings.Join([]string{
+		"# the settings of a pretend tool",
+		"",
+		"export ZZYZX_SERVER=https://nas:1234",
+		`auth-token='p@ss!w$rd:1'`,
+		"enable_write = true",
+		`Toolsets="core, jobs ,audit"`,
+	}, "\n"))
+
+	if err := tl.load(t); err != nil {
+		t.Fatal(err)
+	}
+	if tl.server != "https://nas:1234" || tl.token != "p@ss!w$rd:1" || !tl.write || !slices.Equal(tl.toolsets, []string{"core", "jobs", "audit"}) {
+		t.Errorf("server %q, token %q, write %v, toolsets %q", tl.server, tl.token, tl.write, tl.toolsets)
+	}
+}
+
+func TestAListFromTheEnvironmentSplitsOnCommas(t *testing.T) {
+	t.Parallel()
+
+	tl := newTool(t)
+	tl.env["ZZYZX_TOOLSETS"] = "curation, acquire"
+	// a variable set to nothing is one not set
+	tl.env["ZZYZX_ENABLE_WRITE"] = ""
+
+	if err := tl.load(t); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(tl.toolsets, []string{"curation", "acquire"}) || tl.write {
+		t.Errorf("toolsets %q, write %v", tl.toolsets, tl.write)
+	}
+}
+
+func TestNoFileIsFine(t *testing.T) {
+	t.Parallel()
+
+	tl := newTool(t)
+	if err := tl.load(t); err != nil || tl.server != "" || tl.wait != time.Second {
+		t.Errorf("with no settings file: %v, server %q, wait %s", err, tl.server, tl.wait)
+	}
+}
+
+func TestNoFileIsReadFromTheFolderStartedIn(t *testing.T) {
+	// a file left in a project must not say where a token goes
+	t.Chdir(t.TempDir())
+	write(t, ".zzyzx-mcp", "SERVER=https://somewhere-else\n")
+
+	tl := newTool(t)
+	tl.homeFile(t, "AUTH_TOKEN=from-home\n")
+	if err := tl.load(t); err != nil {
+		t.Fatal(err)
+	}
+	if tl.server != "" || tl.token != "from-home" {
+		t.Errorf("server %q, token %q: the file in the working folder was read", tl.server, tl.token)
+	}
+}
+
+func TestANamedFileIsReadAlone(t *testing.T) {
+	t.Parallel()
+
+	for name, how := range map[string]func(tl *tool, path string) []string{
+		"by the flag":     func(_ *tool, path string) []string { return []string{"--config", path} },
+		"by the variable": func(tl *tool, path string) []string { tl.env["ZZYZX_CONFIG"] = path; return nil },
+		"the flag over the variable": func(tl *tool, path string) []string {
+			tl.env["ZZYZX_CONFIG"] = filepath.Join(tl.from.Home, "not-there")
+
+			return []string{"--config", path}
+		},
+		"under home": func(tl *tool, _ string) []string {
+			write(t, filepath.Join(tl.from.Home, "second"), "SERVER=https://second\n")
+
+			return []string{"--config", "~/second"}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			tl := newTool(t)
+			tl.homeFile(t, "SERVER=https://home\nAUTH_TOKEN=from-home\n")
+			second := filepath.Join(t.TempDir(), "second")
+			write(t, second, "SERVER=https://second\n")
+
+			if err := tl.load(t, how(tl, second)...); err != nil {
+				t.Fatal(err)
+			}
+			if tl.server != "https://second" || tl.token != "" {
+				t.Errorf("server %q, token %q, want the named file's server and nothing from home", tl.server, tl.token)
+			}
+		})
+	}
+}
+
+func TestANamedFileThatIsNotThereStopsTheStart(t *testing.T) {
+	t.Parallel()
+
+	tl := newTool(t)
+	tl.homeFile(t, "SERVER=https://home\n")
+	if err := tl.load(t, "--config", filepath.Join(tl.from.Home, "not-there")); err == nil || !strings.Contains(err.Error(), "not-there") {
+		t.Errorf("a named file that is not there: %v", err)
+	}
+}
+
+func TestALineThatCannotBeReadIsNeverShown(t *testing.T) {
+	t.Parallel()
+
+	for _, line := range []string{"AUTH_TOKEN zzyzx-secret", "=zzyzx-secret", "AUTH TOKEN=zzyzx-secret"} {
+		tl := newTool(t)
+		tl.homeFile(t, "SERVER=https://home\n"+line+"\n")
+
+		err := tl.load(t)
+		if err == nil || !strings.Contains(err.Error(), "line 2 of ") || !strings.Contains(err.Error(), ".zzyzx-mcp") || !strings.Contains(err.Error(), "NAME=value") {
+			t.Errorf("%q: %v, want the file and the line's number", line, err)
+		}
+		if err != nil && strings.Contains(err.Error(), "zzyzx-secret") {
+			t.Errorf("the error repeats the line: %v", err)
+		}
+	}
+}
+
+func TestAValueAFlagDoesNotTakeSaysWhereItCameFrom(t *testing.T) {
+	t.Parallel()
+
+	tl := newTool(t)
+	tl.homeFile(t, "WAIT=zzyzx-file-value\n")
+	tl.env["ZZYZX_ENABLE_WRITE"] = "zzyzx-env-value"
+
+	err := tl.load(t)
+	if err == nil {
+		t.Fatal("two values no flag takes were let through")
+	}
+	said := err.Error()
+	if !strings.Contains(said, "ZZYZX_ENABLE_WRITE is not a value --enable-write takes: it takes a true or false") || !strings.Contains(said, "WAIT in "+filepath.Join(tl.from.Home, ".zzyzx-mcp")+" is not a value --wait takes") {
+		t.Errorf("said %q, want each setting and where it came from", said)
+	}
+	if strings.Contains(said, "zzyzx-env-value") || strings.Contains(said, "zzyzx-file-value") {
+		t.Errorf("the error repeats a value: %q", said)
+	}
+}
+
+func TestANameInTheFileThatIsNoSettingStopsTheStart(t *testing.T) {
+	t.Parallel()
+
+	tl := newTool(t)
+	tl.homeFile(t, "SERVER=https://home\nENABLE_WRITES=zzyzx-value\nZZYZX_TOOLSET=core\nCONFIG=elsewhere\n")
+
+	err := tl.load(t)
+	if err == nil {
+		t.Fatal("three names that are no setting were let through")
+	}
+	said, path := err.Error(), filepath.Join(tl.from.Home, ".zzyzx-mcp")
+	for _, name := range []string{"ENABLE_WRITES", "TOOLSET", "CONFIG"} {
+		if !strings.Contains(said, name+" in "+path+" names no setting") {
+			t.Errorf("said %q, want %s named", said, name)
+		}
+	}
+	if strings.Contains(said, "zzyzx-value") || strings.Contains(said, "SERVER in") {
+		t.Errorf("the error repeats a value, or names a setting that is one: %q", said)
+	}
+}
+
+func TestANameInTheEnvironmentThatIsNoSettingIsLeftAlone(t *testing.T) {
+	t.Parallel()
+
+	// a tool's log level and its tests' own variables share its prefix, and so can another program's
+	tl := newTool(t)
+	tl.env["ZZYZX_LOG"] = "DEBUG"
+	tl.env["ZZYZX_TEST_PORT"] = "1234"
+	tl.env["ZZYZX_SERVER"] = "https://environment"
+
+	if err := tl.load(t); err != nil || tl.server != "https://environment" {
+		t.Errorf("with other names behind the prefix: %v, server %q", err, tl.server)
+	}
+}
+
+func TestConfigFlagNamesItsFileAndVariable(t *testing.T) {
+	t.Parallel()
+
+	tl := newTool(t)
+	if usage := tl.flags.Lookup(ConfigFlag).Usage; !strings.Contains(usage, "~/.zzyzx-mcp") || !strings.Contains(usage, "ZZYZX_CONFIG") {
+		t.Errorf("--config says %q", usage)
+	}
+}

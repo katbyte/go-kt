@@ -1,3 +1,7 @@
+## Unreleased
+
+- **Settings from flags, the environment and one file.** The new `settings` package fills a tool's flags; `--config` names another file.
+
 ## v0.10.0 (2026-12-23)
 
 - **MCP servers speak the newest protocol over HTTP.** They keep no session between requests, and older clients are served as before.
