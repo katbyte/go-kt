@@ -85,7 +85,8 @@ func (b *Binary) Remove() {
 }
 
 // BareEnv is an environment with nothing of the tool's in it but what a test adds: a stray setting in the shell running the tests cannot change
-// what the program does, and HOME is an empty folder, so a real settings file cannot either.
+// what the program does, and HOME is an empty folder, so a real settings file cannot either. A test with a home folder of its own adds its
+// HOME after: the last one given is the one the program sees.
 func BareEnv(t *testing.T, extra ...string) []string {
 	t.Helper()
 
@@ -191,7 +192,8 @@ type readCloser struct {
 }
 
 // Stdio starts the program as a client does, with the arguments given ("serve" among them), and connects a session over its stdin and stdout. It
-// answers the session and everything the program writes to each stream, and stops the program when the test ends.
+// answers the session and everything the program writes to each stream. When the test ends the session is closed, which closes the program's
+// stdin, and a program that does not end by itself then fails the test.
 func (b *Binary) Stdio(t *testing.T, dir string, env []string, args ...string) (session *mcp.ClientSession, wrote, wroteErr *Output) {
 	t.Helper()
 
@@ -231,6 +233,7 @@ func (b *Binary) Stdio(t *testing.T, dir string, env []string, args ...string) (
 		case <-time.After(stopWait):
 			_ = cmd.Process.Kill()
 			<-ended
+			t.Errorf("%s was still running %s after its stdin closed, and was killed: a server over stdio ends when its client goes", b.Name, stopWait)
 		}
 		b.kept(t, "stdout", wrote.String())
 		b.kept(t, "stderr", wroteErr.String())
