@@ -1,4 +1,4 @@
-## Unreleased
+## v0.12.1 (2026-12-26)
 
 - **Plain http to a server is one shared setting.** `settings.PlainHTTPFlags` adds `--allow-http` and `--allow-http-for` for a tool that asks.
 
