@@ -372,4 +372,9 @@ func TestHowMuchIsLoggedIsASetting(t *testing.T) {
 	if clog.Log.GetLevel() != logrus.ErrorLevel {
 		t.Errorf("a word that is no level moved the log to %s", clog.Log.GetLevel())
 	}
+
+	// typed as a flag it is refused in the same words, and not in the log library's
+	if err := newTool(t).flags.Parse([]string{"--log", "zzyzx-loud"}); err == nil || !strings.HasSuffix(err.Error(), `for "--log" flag: it takes error, warn, info, debug or trace`) {
+		t.Errorf("a word that is no level, typed: %v", err)
+	}
 }

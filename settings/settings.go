@@ -33,6 +33,9 @@ const ConfigFlag = "config"
 // LogFlag is the flag that says how much is logged: info, debug or trace, and warnings alone when it is not given.
 const LogFlag = "log"
 
+// levels are the words --log takes, as a refusal names them.
+const levels = "error, warn, info, debug or trace"
+
 // level is how much to log, as a flag takes it: nothing until it is set, and then a word the log knows.
 type level string
 
@@ -42,7 +45,7 @@ func (*level) Type() string { return "level" }
 
 func (l *level) Set(value string) error {
 	if _, err := logrus.ParseLevel(value); err != nil {
-		return err
+		return errors.New("it takes " + levels)
 	}
 	*l = level(strings.ToLower(value))
 
@@ -149,7 +152,7 @@ func kind(flag *pflag.Flag) string {
 	case "int", "int64", "uint", "uint64":
 		return "a whole number"
 	case "level":
-		return "error, warn, info, debug or trace"
+		return levels
 	default:
 		return "a " + t
 	}
