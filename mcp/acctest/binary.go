@@ -36,6 +36,8 @@ type Binary struct {
 	CoverPkg string
 	// RunWait is how long Run gives the program to end before stopping it, a minute unless set
 	RunWait time.Duration
+	// Secrets are values the program is given and must never write, a password or a token: a start that writes one fails its test
+	Secrets []string
 
 	once sync.Once
 	dir  string
@@ -114,6 +116,27 @@ func (b *Binary) command(ctx context.Context, t *testing.T, dir string, env []st
 	return cmd
 }
 
+// kept fails the test if something the program wrote holds one of its secrets, which is not repeated.
+func (b *Binary) kept(t *testing.T, stream, wrote string) {
+	t.Helper()
+
+	if shown, leaked := b.leak(wrote); leaked {
+		t.Errorf("%s wrote a secret to %s: %s", b.Name, stream, shown)
+	}
+}
+
+// leak reports whether something the program wrote holds one of its secrets, and answers it with each blanked out.
+func (b *Binary) leak(wrote string) (shown string, leaked bool) {
+	shown = wrote
+	for _, secret := range b.Secrets {
+		if secret != "" && strings.Contains(shown, secret) {
+			shown, leaked = strings.ReplaceAll(shown, secret, "<the secret>"), true
+		}
+	}
+
+	return shown, leaked
+}
+
 // Run runs the program to its end, in dir or an empty folder for "", and answers what it wrote and whether it failed. One still running after
 // RunWait is stopped and said to have been, so a start that should have been refused and was not cannot hold up the run.
 func (b *Binary) Run(t *testing.T, dir string, env []string, args ...string) (stdout, stderr string, err error) {
@@ -132,6 +155,8 @@ func (b *Binary) Run(t *testing.T, dir string, env []string, args ...string) (st
 	if err = cmd.Run(); errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		err = fmt.Errorf("%s was still running after %s and was stopped: %w", b.Name, wait, err)
 	}
+	b.kept(t, "stdout", out.String())
+	b.kept(t, "stderr", errOut.String())
 
 	return out.String(), errOut.String(), err
 }
@@ -207,6 +232,8 @@ func (b *Binary) Stdio(t *testing.T, dir string, env []string, args ...string) (
 			_ = cmd.Process.Kill()
 			<-ended
 		}
+		b.kept(t, "stdout", wrote.String())
+		b.kept(t, "stderr", wroteErr.String())
 	})
 
 	return session, wrote, wroteErr
@@ -254,7 +281,10 @@ func (b *Binary) HTTP(t *testing.T, dir string, env []string, args ...string) (b
 
 		return ended
 	}
-	t.Cleanup(func() { _ = stop(stopWait) })
+	t.Cleanup(func() {
+		_ = stop(stopWait)
+		b.kept(t, "its output", wrote.String())
+	})
 
 	base = "http://" + addr
 	for range 100 {

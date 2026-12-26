@@ -14,7 +14,7 @@ import (
 )
 
 // tool is the stand-in server in testdata, built once for these tests.
-var tool = &Binary{Root: "../..", Name: "tool", Package: "./mcp/acctest/testdata/tool"}
+var tool = &Binary{Root: "../..", Name: "tool", Package: "./mcp/acctest/testdata/tool", Secrets: []string{"", "zzyzx-a-secret-never-written"}}
 
 // impatient is the same program, given a moment to end and no more.
 var impatient = &Binary{Root: "../..", Name: "tool", Package: "./mcp/acctest/testdata/tool", RunWait: 500 * time.Millisecond}
@@ -127,5 +127,23 @@ func TestBinaryThatCannotServeSaysWhy(t *testing.T) {
 	out, errOut, err := tool.Run(t, "", BareEnv(t), "serve", "--listen", "127.0.0.1:0")
 	if err == nil || out != "" || !strings.Contains(errOut, "TOOL_AUTH_TOKEN") {
 		t.Errorf("serving with no token ended %v having written %q and %q", err, out, errOut)
+	}
+}
+
+func TestBinaryThatWritesASecretIsFoundOut(t *testing.T) {
+	t.Parallel()
+
+	// the stand-in repeats its setting, so one that is a secret is one written
+	out, _, err := tool.Run(t, "", BareEnv(t, "TOOL_SETTING=kept-to-itself"), "info")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, leaked := tool.leak(out); leaked {
+		t.Error("a program that wrote none of its secrets was said to have")
+	}
+
+	careless := &Binary{Name: "tool", Secrets: []string{"", "kept-to-itself"}}
+	if shown, leaked := careless.leak(out); !leaked || strings.Contains(shown, "kept-to-itself") || !strings.Contains(shown, `setting "<the secret>"`) {
+		t.Errorf("a program that wrote its secret: found out %t, shown as %q", leaked, shown)
 	}
 }
