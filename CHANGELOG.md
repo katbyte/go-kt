@@ -1,4 +1,4 @@
-## Unreleased
+## v0.11.0 (2026-12-25)
 
 - **A server only reads unless `Selection.EnableWrite` is set.** Breaking: it replaces `ReadOnly`, and deletes and asking need it too.
 - **The settings every server shares come from go-kt.** `registry.Flags` and `server.Flags` add them; `--read-only` is gone.
