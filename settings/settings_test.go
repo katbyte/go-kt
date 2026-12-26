@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/katbyte/go-kt/clog"
+	"github.com/sirupsen/logrus"
 	"github.com/spf13/pflag"
 )
 
@@ -324,5 +326,50 @@ func TestEverythingWrongIsSaidOnOneLine(t *testing.T) {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("%v does not say %q", err, want)
 		}
+	}
+}
+
+// How much is logged is a setting as any other, from the command line, the environment or the file, and Load sets it for the process. With none
+// given the level is left as it was, and a word that is no level stops the start.
+//
+//nolint:paralleltest // the log's level is the process's
+func TestHowMuchIsLoggedIsASetting(t *testing.T) {
+	was := clog.Log.GetLevel()
+	t.Cleanup(func() { clog.Log.SetLevel(was) })
+
+	tl := newTool(t)
+	if usage := tl.flags.Lookup(LogFlag).Usage; !strings.Contains(usage, "ZZYZX_LOG") {
+		t.Errorf("--log says %q", usage)
+	}
+
+	clog.Log.SetLevel(logrus.ErrorLevel)
+	if err := tl.load(t); err != nil || clog.Log.GetLevel() != logrus.ErrorLevel {
+		t.Errorf("with no level given the log is at %s, %v; want it left alone", clog.Log.GetLevel(), err)
+	}
+
+	tl.homeFile(t, "LOG=DEBUG\n")
+	if err := tl.load(t); err != nil || clog.Log.GetLevel() != logrus.DebugLevel {
+		t.Errorf("LOG=DEBUG in the file left the log at %s, %v", clog.Log.GetLevel(), err)
+	}
+
+	tl = newTool(t)
+	tl.homeFile(t, "LOG=DEBUG\n")
+	tl.env["ZZYZX_LOG"] = "info"
+	if err := tl.load(t); err != nil || clog.Log.GetLevel() != logrus.InfoLevel {
+		t.Errorf("the environment over the file left the log at %s, %v", clog.Log.GetLevel(), err)
+	}
+	if err := tl.load(t, "--log", "trace"); err != nil || clog.Log.GetLevel() != logrus.TraceLevel {
+		t.Errorf("--log over the environment left the log at %s, %v", clog.Log.GetLevel(), err)
+	}
+
+	tl = newTool(t)
+	tl.homeFile(t, "LOG=zzyzx-loud\n")
+	clog.Log.SetLevel(logrus.ErrorLevel)
+	err := tl.load(t)
+	if err == nil || !strings.Contains(err.Error(), "LOG in "+filepath.Join(tl.from.Home, ".zzyzx-mcp")+" is not a value --log takes: it takes error, warn, info, debug or trace") || strings.Contains(err.Error(), "zzyzx-loud") {
+		t.Errorf("a word that is no level: %v", err)
+	}
+	if clog.Log.GetLevel() != logrus.ErrorLevel {
+		t.Errorf("a word that is no level moved the log to %s", clog.Log.GetLevel())
 	}
 }
