@@ -85,7 +85,7 @@ func Load(flags *pflag.FlagSet, from From) error {
 		}
 
 		if err := set(flag, value); err != nil {
-			failed = append(failed, fmt.Errorf("%s is not a value --%s takes: it takes a %s", source, flag.Name, kind(flag)))
+			failed = append(failed, fmt.Errorf("%s is not a value --%s takes: it takes %s", source, flag.Name, kind(flag)))
 		}
 	})
 
@@ -102,15 +102,19 @@ func key(name string) string {
 	return strings.ToLower(strings.ReplaceAll(name, "_", "-"))
 }
 
-// kind is what a flag takes, in a word.
+// kind is what a flag takes, in a few words.
 func kind(flag *pflag.Flag) string {
 	switch t := flag.Value.Type(); t {
 	case "bool":
 		return "true or false"
 	case "stringSlice":
-		return "list with commas between"
+		return "a list with commas between"
+	case "duration":
+		return "a length of time, as 30s or 5m"
+	case "int", "int64", "uint", "uint64":
+		return "a whole number"
 	default:
-		return t
+		return "a " + t
 	}
 }
 

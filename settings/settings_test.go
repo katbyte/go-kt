@@ -233,7 +233,7 @@ func TestAValueAFlagDoesNotTakeSaysWhereItCameFrom(t *testing.T) {
 		t.Fatal("two values no flag takes were let through")
 	}
 	said := err.Error()
-	if !strings.Contains(said, "ZZYZX_ENABLE_WRITE is not a value --enable-write takes: it takes a true or false") || !strings.Contains(said, "WAIT in "+filepath.Join(tl.from.Home, ".zzyzx-mcp")+" is not a value --wait takes") {
+	if !strings.Contains(said, "ZZYZX_ENABLE_WRITE is not a value --enable-write takes: it takes true or false") || !strings.Contains(said, "WAIT in "+filepath.Join(tl.from.Home, ".zzyzx-mcp")+" is not a value --wait takes: it takes a length of time, as 30s or 5m") {
 		t.Errorf("said %q, want each setting and where it came from", said)
 	}
 	if strings.Contains(said, "zzyzx-env-value") || strings.Contains(said, "zzyzx-file-value") {

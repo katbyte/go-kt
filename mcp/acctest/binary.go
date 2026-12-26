@@ -3,6 +3,7 @@ package acctest
 import (
 	"bytes"
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -14,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -32,6 +34,8 @@ type Binary struct {
 	// CoverPkg is what a covered build counts, as "./tools/...,./cli/...". The built package is always counted too: without it the program writes no
 	// counters at all
 	CoverPkg string
+	// RunWait is how long Run gives the program to end before stopping it, a minute unless set
+	RunWait time.Duration
 
 	once sync.Once
 	dir  string
@@ -110,17 +114,30 @@ func (b *Binary) command(ctx context.Context, t *testing.T, dir string, env []st
 	return cmd
 }
 
-// Run runs the program to its end, in dir or an empty folder for "", and answers what it wrote and whether it failed.
+// Run runs the program to its end, in dir or an empty folder for "", and answers what it wrote and whether it failed. One still running after
+// RunWait is stopped and said to have been, so a start that should have been refused and was not cannot hold up the run.
 func (b *Binary) Run(t *testing.T, dir string, env []string, args ...string) (stdout, stderr string, err error) {
 	t.Helper()
 
-	cmd := b.command(t.Context(), t, dir, env, args...)
+	wait := b.RunWait
+	if wait == 0 {
+		wait = time.Minute
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), wait)
+	defer cancel()
+
+	cmd := b.command(ctx, t, dir, env, args...)
 	var out, errOut bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errOut
-	err = cmd.Run()
+	if err = cmd.Run(); errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		err = fmt.Errorf("%s was still running after %s and was stopped: %w", b.Name, wait, err)
+	}
 
 	return out.String(), errOut.String(), err
 }
+
+// stopWait is how long a program is given to end by itself when its test is over, before it is killed.
+const stopWait = 5 * time.Second
 
 // Output is what a running program has written so far.
 type Output struct {
@@ -175,18 +192,31 @@ func (b *Binary) Stdio(t *testing.T, dir string, env []string, args ...string) (
 		_ = cmd.Process.Kill()
 		t.Fatalf("connecting to %s over stdio: %v\nstderr: %s", b.Name, err, wroteErr)
 	}
+	// closing the session closes the program's stdin, which ends it: left to end by itself it writes its coverage, which one killed does not
 	t.Cleanup(func() {
 		_ = session.Close()
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
+
+		ended := make(chan struct{})
+		go func() {
+			_ = cmd.Wait()
+			close(ended)
+		}()
+		select {
+		case <-ended:
+		case <-time.After(stopWait):
+			_ = cmd.Process.Kill()
+			<-ended
+		}
 	})
 
 	return session, wrote, wroteErr
 }
 
 // HTTP starts the program serving over HTTP on a free port of this machine, given to it as --listen after the arguments, and waits until it says
-// it is healthy. It answers the address, as "http://127.0.0.1:4242", and everything the program writes, and stops the program when the test ends.
-func (b *Binary) HTTP(t *testing.T, dir string, env []string, args ...string) (base string, wrote *Output) {
+// it is healthy. It answers the address, as "http://127.0.0.1:4242", everything the program writes, and stop, which asks the program to end as
+// whatever runs it as a service does and answers how it ended: nil for a clean exit, an error for one that had not ended within the wait. The
+// program is stopped when the test ends, if the test has not stopped it.
+func (b *Binary) HTTP(t *testing.T, dir string, env []string, args ...string) (base string, wrote *Output, stop func(within time.Duration) error) {
 	t.Helper()
 
 	l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
@@ -206,7 +236,25 @@ func (b *Binary) HTTP(t *testing.T, dir string, env []string, args ...string) (b
 	}
 	exited := make(chan error, 1)
 	go func() { exited <- cmd.Wait() }()
-	t.Cleanup(func() { _ = cmd.Process.Kill() })
+
+	var (
+		once  sync.Once
+		ended error
+	)
+	stop = func(within time.Duration) error {
+		once.Do(func() {
+			_ = cmd.Process.Signal(syscall.SIGTERM)
+			select {
+			case ended = <-exited:
+			case <-time.After(within):
+				_ = cmd.Process.Kill()
+				ended = fmt.Errorf("%s was still running %s after it was asked to stop: %w", b.Name, within, <-exited)
+			}
+		})
+
+		return ended
+	}
+	t.Cleanup(func() { _ = stop(stopWait) })
 
 	base = "http://" + addr
 	for range 100 {
@@ -216,13 +264,13 @@ func (b *Binary) HTTP(t *testing.T, dir string, env []string, args ...string) (b
 		default:
 		}
 		if healthy(t, base) {
-			return base, wrote
+			return base, wrote, stop
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
 	t.Fatalf("%s never said it was healthy\n%s", b.Name, wrote)
 
-	return "", nil
+	return "", nil, nil
 }
 
 // healthy reports whether a server at an address says it is up.

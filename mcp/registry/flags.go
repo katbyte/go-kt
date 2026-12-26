@@ -13,7 +13,7 @@ func Flags(flags *pflag.FlagSet, sel *Selection, toolsets string) {
 	flags.BoolVar(&sel.EnableDelete, "enable-delete", false, "register the tools that delete as well; needs --enable-write")
 	flags.BoolVar(&sel.Ask, "ask", false, "ask the person at the client before each call of a tool that changes or deletes, refusing a client that cannot ask; needs --enable-write")
 	flags.StringSliceVar(&sel.Toolsets, "toolsets", nil, toolsets)
-	flags.StringSliceVar(&sel.Allow, "allow-tools", nil, "tools to register by name, or by a pattern with one * at either end: added to the --toolsets given, or with no --toolsets the only tools registered")
+	flags.StringSliceVar(&sel.Allow, "allow-tools", nil, "tools to register by name, by a pattern with one * at either end, or the essential preset: added to the --toolsets given, or with no --toolsets the only tools registered")
 	flags.StringSliceVar(&sel.Deny, "deny-tools", nil, "never register these tools, named the same way; it is how a toolset is narrowed")
 }
 

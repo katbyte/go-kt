@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/katbyte/go-kt/mcp/server"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -15,8 +16,12 @@ import (
 // tool is the stand-in server in testdata, built once for these tests.
 var tool = &Binary{Root: "../..", Name: "tool", Package: "./mcp/acctest/testdata/tool"}
 
+// impatient is the same program, given a moment to end and no more.
+var impatient = &Binary{Root: "../..", Name: "tool", Package: "./mcp/acctest/testdata/tool", RunWait: 500 * time.Millisecond}
+
 func TestMain(m *testing.M) {
 	defer tool.Remove()
+	defer impatient.Remove()
 
 	m.Run()
 }
@@ -79,7 +84,7 @@ func TestBinaryServesHTTP(t *testing.T) {
 
 	const token = "zzyzx-binary-token" //nolint:gosec // G101: a made-up value for the stand-in, which is no credential of anything real
 
-	base, _ := tool.HTTP(t, "", BareEnv(t, "TOOL_AUTH_TOKEN="+token), "serve")
+	base, _, stop := tool.HTTP(t, "", BareEnv(t, "TOOL_AUTH_TOKEN="+token), "serve")
 	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil)
 
 	if _, err := client.Connect(t.Context(), &mcp.StreamableClientTransport{Endpoint: base + server.Path, MaxRetries: -1}, nil); err == nil {
@@ -93,6 +98,25 @@ func TestBinaryServesHTTP(t *testing.T) {
 	defer func() { _ = session.Close() }()
 	if got := ToolNamesOf(t, session); !slices.Equal(got, []string{"echo"}) {
 		t.Errorf("the program serves %v over HTTP", got)
+	}
+
+	// asked to stop with a client still connected, it ends cleanly, and is not there after
+	if err := stop(10 * time.Second); err != nil {
+		t.Errorf("asked to stop, the program ended: %v", err)
+	}
+	if healthy(t, base) {
+		t.Error("the program still answers after it was stopped")
+	}
+}
+
+func TestBinaryStillRunningIsStoppedAndSaidToBe(t *testing.T) {
+	t.Parallel()
+
+	// a server with a token serves until it is stopped, which Run does not wait for
+	started := time.Now()
+	_, _, err := impatient.Run(t, "", BareEnv(t, "TOOL_AUTH_TOKEN=zzyzx"), "serve", "--listen", "127.0.0.1:0")
+	if err == nil || !strings.Contains(err.Error(), "tool was still running after 500ms and was stopped") || time.Since(started) > 30*time.Second {
+		t.Errorf("a program that does not end: %v after %s", err, time.Since(started))
 	}
 }
 
