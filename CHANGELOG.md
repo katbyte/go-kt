@@ -2,6 +2,7 @@
 
 - **A test can start a server over stdio with a client of its own.** `Binary.StdioWith` takes the client's options.
 - **A test fails when a server over stdio ends badly** once its client goes.
+- **A bad `LOG` variable is refused once.** Breaking: `settings.Flags` reads it, and a tool that also calls `clog.SetLevelFromEnv` panics.
 
 ## v0.11.0 (2026-12-25)
 

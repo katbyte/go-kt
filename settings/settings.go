@@ -5,8 +5,9 @@
 // DOCKHAND_AUTH_TOKEN for --auth-token. The file is the one in the home folder, or the one --config names and no other; no file is looked for
 // in the folder the tool is started from, so nothing left in a project can say where a token goes.
 //
-// How much is logged is a setting too, --log, and Load sets it for the whole process. A line logged before Load is written at the level the
-// LOG variable gave, read first with clog.SetLevelFromEnv, so a command calls Load before its first line or --log and the file come too late for it.
+// How much is logged is a setting too, --log, set for the whole process. Flags sets it from the LOG variable at once, so a tool's first lines are
+// written at the level asked and its main sets no level, and Load sets it from wherever it was given. Only Load reads --log and the file, so a
+// command calls Load before its first line or they come too late for it.
 //
 // It stands in for spf13/viper, which the tools used before and each had to work around. That choice is for now: look at it again if the file
 // needs more than NAME=value lines, or the reading here grows past what it saves.
@@ -23,6 +24,7 @@ import (
 	"strings"
 
 	"github.com/katbyte/go-kt/clog"
+	"github.com/katbyte/go-kt/internal/logenv"
 	"github.com/sirupsen/logrus"
 	"github.com/spf13/pflag"
 )
@@ -69,10 +71,27 @@ func (f From) EnvName(flag string) string {
 	return f.Prefix + "_" + strings.ToUpper(strings.ReplaceAll(flag, "-", "_"))
 }
 
-// Flags adds --config and --log to a tool's flags, to be called before they are read from the command line.
+// Flags adds --config and --log to a tool's flags, to be called before they are read from the command line. It sets how much is logged from the
+// LOG variable as it does, for what is logged before Load. A word there that is no level is left for Load to refuse, once, so a tool that also
+// calls clog.SetLevelFromEnv, which would say it a second time, panics.
 func Flags(flags *pflag.FlagSet, from From) {
 	flags.String(ConfigFlag, "", fmt.Sprintf("read settings from this file and not ~/%s (%s)", from.File, from.EnvName(ConfigFlag)))
 	flags.Var(new(level), LogFlag, fmt.Sprintf("how much to log: info, debug or trace; warnings and errors alone unless given (%s)", from.EnvName(LogFlag)))
+
+	variable := from.EnvName(LogFlag)
+	if clogs := logenv.Clog.Load(); clogs != nil {
+		panic(logenv.Both(*clogs, variable))
+	}
+	logenv.Settings.Store(&variable)
+
+	if from.Getenv == nil {
+		from.Getenv = os.LookupEnv
+	}
+	if asked, _ := from.Getenv(variable); asked != "" {
+		if _, err := logrus.ParseLevel(asked); err == nil {
+			clog.SetLevel(asked)
+		}
+	}
 }
 
 // Load fills every flag not typed on the command line from the environment, or else from the settings file, to be called once the command line

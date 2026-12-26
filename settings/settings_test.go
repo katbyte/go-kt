@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/katbyte/go-kt/clog"
+	"github.com/katbyte/go-kt/internal/logenv"
 	"github.com/sirupsen/logrus"
 	"github.com/spf13/pflag"
 )
@@ -373,8 +374,46 @@ func TestHowMuchIsLoggedIsASetting(t *testing.T) {
 		t.Errorf("a word that is no level moved the log to %s", clog.Log.GetLevel())
 	}
 
+	// the variable is read as the flags are added, for what is logged before the settings are loaded, and one that is no level waits to be refused
+	early := func(asked string) *pflag.FlagSet {
+		flags := pflag.NewFlagSet("zzyzx-mcp", pflag.ContinueOnError)
+		Flags(flags, From{Prefix: "ZZYZX", File: ".zzyzx-mcp", Home: t.TempDir(), Getenv: func(name string) (string, bool) { return asked, name == "ZZYZX_LOG" }})
+
+		return flags
+	}
+	clog.Log.SetLevel(logrus.ErrorLevel)
+	early("DEBUG")
+	if clog.Log.GetLevel() != logrus.DebugLevel {
+		t.Errorf("with the variable set, adding the flags left the log at %s", clog.Log.GetLevel())
+	}
+
+	clog.Log.SetLevel(logrus.ErrorLevel)
+	early("")
+	if clog.Log.GetLevel() != logrus.ErrorLevel {
+		t.Errorf("with the variable empty, adding the flags moved the log to %s", clog.Log.GetLevel())
+	}
+
+	if flags := early("zzyzx-loud"); clog.Log.GetLevel() != logrus.ErrorLevel || Load(flags, From{Prefix: "ZZYZX", File: ".zzyzx-mcp", Home: t.TempDir(), Getenv: func(name string) (string, bool) { return "zzyzx-loud", name == "ZZYZX_LOG" }}) == nil {
+		t.Errorf("a variable that is no level moved the log to %s as the flags were added, or was not refused after", clog.Log.GetLevel())
+	}
+
 	// typed as a flag it is refused in the same words, and not in the log library's
 	if err := newTool(t).flags.Parse([]string{"--log", "zzyzx-loud"}); err == nil || !strings.HasSuffix(err.Error(), `for "--log" flag: it takes error, warn, info, debug or trace`) {
 		t.Errorf("a word that is no level, typed: %v", err)
 	}
+}
+
+// A tool that still sets its level with clog's own line is stopped at once, and told which line to take out.
+//
+//nolint:paralleltest // which way the level was set is the process's
+func TestFlagsPanicBesideClogsOwnLine(t *testing.T) {
+	logenv.Clog.Store(new("ZZYZX_LOG"))
+	defer logenv.Clog.Store(nil)
+
+	defer func() {
+		if said, ok := recover().(string); !ok || !strings.Contains(said, `clog.SetLevelFromEnv("ZZYZX_LOG") and settings.Flags both set how much is logged`) || !strings.Contains(said, "take the clog line out of main") {
+			t.Errorf("adding the flags beside clog's own line said %q", said)
+		}
+	}()
+	Flags(pflag.NewFlagSet("zzyzx-mcp", pflag.ContinueOnError), From{Prefix: "ZZYZX", File: ".zzyzx-mcp"})
 }

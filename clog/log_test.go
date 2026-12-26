@@ -11,6 +11,7 @@ import (
 	"github.com/sirupsen/logrus"
 
 	"github.com/katbyte/go-kt/httpc"
+	"github.com/katbyte/go-kt/internal/logenv"
 )
 
 func TestNewDefaults(t *testing.T) {
@@ -207,4 +208,19 @@ func TestALoggerIsWhatAnHTTPClientTraces(t *testing.T) {
 	if strings.Contains(out, "s3cret") {
 		t.Errorf("the trace shows the key:\n%s", out)
 	}
+}
+
+// A tool whose settings already read the variable is stopped when it sets the level with this line too.
+//
+//nolint:paralleltest // which way the level was set is the process's
+func TestSetLevelFromEnvPanicsBesideSettings(t *testing.T) {
+	logenv.Settings.Store(new("ZZYZX_LOG"))
+	defer logenv.Settings.Store(nil)
+
+	defer func() {
+		if said, ok := recover().(string); !ok || !strings.Contains(said, `clog.SetLevelFromEnv("ZZYZX_LOG") and settings.Flags both set how much is logged`) {
+			t.Errorf("setting the level beside the settings said %q", said)
+		}
+	}()
+	SetLevelFromEnv("ZZYZX_LOG")
 }
