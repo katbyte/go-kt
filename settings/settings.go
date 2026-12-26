@@ -5,8 +5,8 @@
 // DOCKHAND_AUTH_TOKEN for --auth-token. The file is the one in the home folder, or the one --config names and no other; no file is looked for
 // in the folder the tool is started from, so nothing left in a project can say where a token goes.
 //
-// How much is logged is a setting too, --log, and Load sets it for the whole process. A tool that logs before its settings are read still reads
-// its LOG variable first, with clog.SetLevelFromEnv.
+// How much is logged is a setting too, --log, and Load sets it for the whole process. A line logged before Load is written at the level the
+// LOG variable gave, read first with clog.SetLevelFromEnv, so a command calls Load before its first line or --log and the file come too late for it.
 //
 // It stands in for spf13/viper, which the tools used before and each had to work around. That choice is for now: look at it again if the file
 // needs more than NAME=value lines, or the reading here grows past what it saves.
