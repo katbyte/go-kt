@@ -1,3 +1,7 @@
+## Unreleased
+
+- **A question before a change can say what an id is.** A tool's `BeforeAsk` fills `AskedCall.About` by argument name.
+
 ## v0.12.1 (2026-12-26)
 
 - **Plain http to a server is one shared setting.** `settings.PlainHTTPFlags` adds `--allow-http` and `--allow-http-for` for a tool that asks.

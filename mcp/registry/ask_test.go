@@ -227,6 +227,9 @@ func TestBeforeAsk(t *testing.T) {
 				call.Preview = true
 			case "risk":
 				call.Risk = "Only this call does that."
+			case "about":
+				call.Preview = false
+				call.About = map[string]string{"name": "the one <b>meant</b>"}
 			case "refuse":
 				return call, errors.New("not while deletes are off")
 			}
@@ -245,6 +248,7 @@ func TestBeforeAsk(t *testing.T) {
 		{"other", false, "", "", 1},
 		{"preview", true, "", "", 1},
 		{"risk", true, "Only this call does that.", "", 1},
+		{"about", false, "name: about (the one ", "", 1},
 		{"refuse", true, "", "not while deletes are off", 0},
 	} {
 		a := askingServer(t, cfg, Selection{EnableWrite: true, Ask: true}, nil, "accept")
@@ -339,22 +343,27 @@ func TestCalledWith(t *testing.T) {
 		`[1,2]`:           "[1,2]",
 		`{"line":"a\nb"}`: "line: a b",
 	} {
-		if got := calledWith(sent, nil, ""); got != want {
+		if got := calledWith(sent, nil, "", nil); got != want {
 			t.Errorf("calledWith(%s) = %q, want %q", sent, got, want)
 		}
 	}
 
-	if got := calledWith(`{"zone":"example.com","confirm":true}`, nil, "confirm"); got != "zone: example.com" {
+	if got := calledWith(`{"zone":"example.com","confirm":true}`, nil, "confirm", nil); got != "zone: example.com" {
 		t.Errorf("with confirm left out = %q", got)
 	}
-	if got := calledWith(`{"set":{"b":{"c":1,"d":{}},"a":"REDACTED"},"list":["REDACTED","<b>"],"at":"https://REDACTED@example.com"}`, nil, ""); got != "at: https://(hidden)@example.com\nlist: [\"(hidden)\",\"<b>\"]\nset.a: (hidden)\nset.b.c: 1\nset.b.d: {}" {
+	if got := calledWith(`{"set":{"b":{"c":1,"d":{}},"a":"REDACTED"},"list":["REDACTED","<b>"],"at":"https://REDACTED@example.com"}`, nil, "", nil); got != "at: https://(hidden)@example.com\nlist: [\"(hidden)\",\"<b>\"]\nset.a: (hidden)\nset.b.c: 1\nset.b.d: {}" {
 		t.Errorf("a map within a map and what is hidden = %q", got)
 	}
-	if got := calledWith(`{"delete_files":true,"movie":"Alien","note":"x"}`, []string{"movie", "delete_files", "unsent"}, ""); got != "movie: Alien\ndelete_files: true\nnote: x" {
+	if got := calledWith(`{"delete_files":true,"movie":"Alien","note":"x"}`, []string{"movie", "delete_files", "unsent"}, "", nil); got != "movie: Alien\ndelete_files: true\nnote: x" {
 		t.Errorf("in the order the tool takes them = %q", got)
 	}
 
-	long := calledWith(`{"a":"`+strings.Repeat("x", 500)+`"}`, nil, "")
+	about := map[string]string{"ids": "Dune: Part Two (2024),\nDune.Part.Two.2024.2160p", "key": "never shown", "set.owner": "the admin", "unsent": "nothing"}
+	if got := calledWith(`{"ids":[4182],"blocklist":true,"key":"REDACTED","set":{"owner":7}}`, []string{"ids"}, "", about); got != "ids: [4182] (Dune: Part Two (2024), Dune.Part.Two.2024.2160p)\nblocklist: true\nkey: (hidden)\nset.owner: 7 (the admin)" {
+		t.Errorf("with what the values are = %q", got)
+	}
+
+	long := calledWith(`{"a":"`+strings.Repeat("x", 500)+`"}`, nil, "", nil)
 	if len([]rune(long)) > askedArgument || !strings.HasSuffix(long, "…") {
 		t.Errorf("a long argument is shown as %d characters ending %q", len([]rune(long)), long[len(long)-3:])
 	}
@@ -367,7 +376,7 @@ func TestCalledWith(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := calledWith(string(sent), nil, ""); len(got) > askedArguments+askedArgument || !strings.HasSuffix(got, "\n…") {
+	if got := calledWith(string(sent), nil, "", nil); len(got) > askedArguments+askedArgument || !strings.HasSuffix(got, "\n…") {
 		t.Errorf("a long list of arguments is shown as %d characters ending %q", len(got), got[len(got)-5:])
 	}
 }
