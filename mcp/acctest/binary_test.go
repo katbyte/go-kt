@@ -1,8 +1,10 @@
 package acctest
 
 import (
+	"context"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -64,7 +66,7 @@ func TestBinarySpeaksOverStdio(t *testing.T) {
 
 	session, wrote, wroteErr := tool.Stdio(t, "", BareEnv(t), "serve")
 
-	if got := ToolNamesOf(t, session); !slices.Equal(got, []string{"echo"}) {
+	if got := ToolNamesOf(t, session); !slices.Equal(got, []string{"ask", "echo"}) {
 		t.Errorf("the program serves %v", got)
 	}
 	res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "echo", Arguments: map[string]any{"say": "zzyzx"}})
@@ -76,6 +78,55 @@ func TestBinarySpeaksOverStdio(t *testing.T) {
 	}
 	if !strings.Contains(wrote.String(), "zzyzx") || wroteErr.String() != "" {
 		t.Errorf("the program wrote %q to stdout and %q to stderr, want the answer kept and nothing else said", wrote, wroteErr)
+	}
+}
+
+func TestBinaryIsAnsweredByAClientWithOptions(t *testing.T) {
+	t.Parallel()
+
+	session, _, _ := tool.StdioWith(t, &mcp.ClientOptions{ElicitationHandler: func(context.Context, *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+		return &mcp.ElicitResult{Action: "decline"}, nil
+	}}, "", BareEnv(t), "serve")
+
+	res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "ask"})
+	if err != nil || res.IsError {
+		t.Fatalf("ask: %v %v", err, Texts(res))
+	}
+	if answer, _ := Answer(res.StructuredContent); answer["said"] != "decline" {
+		t.Errorf("the program was answered %v, want what the client's own options say", res.StructuredContent)
+	}
+}
+
+func TestBinaryThatEndsBadlyOrNotAtAllIsFoundOut(t *testing.T) {
+	t.Parallel()
+
+	// started with its stdin held open and then closed, as a client that goes
+	start := func(env []string, args ...string) *exec.Cmd {
+		cmd := tool.command(context.WithoutCancel(t.Context()), t, "", env, args...)
+		stdin, err := cmd.StdinPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		if err := stdin.Close(); err != nil {
+			t.Fatal(err)
+		}
+
+		return cmd
+	}
+
+	if err := tool.ended(start(BareEnv(t), "serve"), stopWait); err != nil {
+		t.Errorf("a program that ends when its client goes: %v", err)
+	}
+	if err := tool.ended(start(BareEnv(t, "TOOL_END=badly"), "serve"), stopWait); err == nil || !strings.Contains(err.Error(), "tool failed once its stdin closed: exit status 1") {
+		t.Errorf("a program that fails when its client goes: %v", err)
+	}
+
+	// one serving over HTTP does not end with its stdin
+	if err := tool.ended(start(BareEnv(t, "TOOL_AUTH_TOKEN=zzyzx"), "serve", "--listen", "127.0.0.1:0"), 500*time.Millisecond); err == nil || !strings.Contains(err.Error(), "tool was still running 500ms after its stdin closed, and was killed") {
+		t.Errorf("a program that outlives its client: %v", err)
 	}
 }
 
@@ -96,7 +147,7 @@ func TestBinaryServesHTTP(t *testing.T) {
 		t.Fatalf("connecting with the token: %v", err)
 	}
 	defer func() { _ = session.Close() }()
-	if got := ToolNamesOf(t, session); !slices.Equal(got, []string{"echo"}) {
+	if got := ToolNamesOf(t, session); !slices.Equal(got, []string{"ask", "echo"}) {
 		t.Errorf("the program serves %v over HTTP", got)
 	}
 

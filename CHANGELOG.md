@@ -1,3 +1,8 @@
+## Unreleased
+
+- **A test can start a server over stdio with a client of its own.** `Binary.StdioWith` takes the client's options.
+- **A test fails when a server over stdio ends badly** once its client goes.
+
 ## v0.11.0 (2026-12-25)
 
 - **A server only reads unless `Selection.EnableWrite` is set.** Breaking: it replaces `ReadOnly`, and deletes and asking need it too.
