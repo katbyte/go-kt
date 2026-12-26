@@ -62,10 +62,10 @@ func Load(flags *pflag.FlagSet, from From) error {
 
 	// the file is the tool's own, so a name in it that is no setting is a mistake, and one that would otherwise do nothing and say nothing. The
 	// environment is left alone: other programs and a tool's own tests put names behind the same prefix
-	var failed []error
+	var failed []string
 	for _, name := range slices.Sorted(maps.Keys(inFile.values)) {
 		if flag := flags.Lookup(name); flag == nil || name == ConfigFlag {
-			failed = append(failed, fmt.Errorf("%s in %s names no setting", from.fileKey(name), inFile.path))
+			failed = append(failed, fmt.Sprintf("%s in %s names no setting", from.fileKey(name), inFile.path))
 		}
 	}
 
@@ -85,11 +85,16 @@ func Load(flags *pflag.FlagSet, from From) error {
 		}
 
 		if err := set(flag, value); err != nil {
-			failed = append(failed, fmt.Errorf("%s is not a value --%s takes: it takes %s", source, flag.Name, kind(flag)))
+			failed = append(failed, fmt.Sprintf("%s is not a value --%s takes: it takes %s", source, flag.Name, kind(flag)))
 		}
 	})
 
-	return errors.Join(failed...)
+	// everything wrong is said at once, on one line: a tool logs an error as one
+	if len(failed) > 0 {
+		return errors.New(strings.Join(failed, "; "))
+	}
+
+	return nil
 }
 
 // fileKey is a flag as a settings file writes it, AUTH_TOKEN for auth-token.
@@ -192,7 +197,7 @@ func (f From) read(flags *pflag.FlagSet) (file, error) {
 
 // line reads one line of a settings file: NAME=value, the name spelled as the flag or as the environment spells it, with the tool's prefix or
 // without, in any case. A blank line and one starting # set nothing. Quotes around a value are taken off, and nothing inside it is changed: a $
-// is a $.
+// is a $. A note after a value, a space and then a #, is no part of it, unless the value is in quotes.
 func (f From) line(text string) (name, value string, isSetting bool, err error) {
 	text = strings.TrimSpace(text)
 	if text == "" || strings.HasPrefix(text, "#") {
@@ -206,6 +211,26 @@ func (f From) line(text string) (name, value string, isSetting bool, err error) 
 		return "", "", false, errors.New("each line is NAME=value")
 	}
 	name = strings.TrimPrefix(name, key(f.Prefix)+"-")
+
+	// a value in quotes ends at the quote that closes it, with nothing after but a note
+	for _, quote := range []string{`"`, `'`} {
+		if !strings.HasPrefix(value, quote) {
+			continue
+		}
+		if end := strings.Index(value[1:], quote); end >= 0 {
+			if after := strings.TrimSpace(value[end+2:]); after == "" || strings.HasPrefix(after, "#") {
+				return name, value[1 : end+1], true, nil
+			}
+		}
+	}
+
+	for i := 1; i < len(value); i++ {
+		if value[i] == '#' && (value[i-1] == ' ' || value[i-1] == '\t') {
+			value = strings.TrimSpace(value[:i])
+
+			break
+		}
+	}
 
 	for _, quote := range []string{`"`, `'`} {
 		if len(value) >= 2 && strings.HasPrefix(value, quote) && strings.HasSuffix(value, quote) {

@@ -284,3 +284,45 @@ func TestConfigFlagNamesItsFileAndVariable(t *testing.T) {
 		t.Errorf("--config says %q", usage)
 	}
 }
+
+// A note after a value is no part of it, and a value in quotes is kept whole whatever is inside.
+func TestANoteAfterAValueIsNotPartOfIt(t *testing.T) {
+	t.Parallel()
+
+	for line, want := range map[string]string{
+		"AUTH_TOKEN=a@b!c:x # mine":           "a@b!c:x",
+		"AUTH_TOKEN=a@b!c:x\t# mine":          "a@b!c:x",
+		"AUTH_TOKEN=a#b":                      "a#b",
+		`AUTH_TOKEN="a # b $c" # mine`:        "a # b $c",
+		`AUTH_TOKEN='a # b'`:                  "a # b",
+		`AUTH_TOKEN="quoted"`:                 "quoted",
+		`AUTH_TOKEN="it said "no" and left"`:  `it said "no" and left`,
+		`AUTH_TOKEN="starts with a quote`:     `"starts with a quote`,
+		"AUTH_TOKEN=  spaces round it   #why": "spaces round it",
+	} {
+		tl := newTool(t)
+		tl.homeFile(t, line+"\n")
+		if err := Load(tl.flags, tl.from); err != nil || tl.token != want {
+			t.Errorf("%s set the token to %q, %v; want %q", line, tl.token, err, want)
+		}
+	}
+}
+
+// Everything wrong is said at once and on one line, as a tool logs an error as one.
+func TestEverythingWrongIsSaidOnOneLine(t *testing.T) {
+	t.Parallel()
+
+	tl := newTool(t)
+	tl.homeFile(t, "ENABLE_WRITES=true\nWAIT=soon\n")
+	tl.env["ZZYZX_ENABLE_WRITE"] = "yes please"
+
+	err := Load(tl.flags, tl.from)
+	if err == nil || strings.Contains(err.Error(), "\n") || strings.Count(err.Error(), "; ") != 2 {
+		t.Fatalf("three things wrong: %v, want one line naming each", err)
+	}
+	for _, want := range []string{"ENABLE_WRITES in ", "WAIT in ", "ZZYZX_ENABLE_WRITE is not a value"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("%v does not say %q", err, want)
+		}
+	}
+}
