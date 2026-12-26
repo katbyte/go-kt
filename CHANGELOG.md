@@ -1,4 +1,4 @@
-## Unreleased
+## v0.12.0 (2026-12-26)
 
 - **A test can start a server over stdio with a client of its own.** `Binary.StdioWith` takes the client's options.
 - **A test fails when a server over stdio ends badly** once its client goes.
