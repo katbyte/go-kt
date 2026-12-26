@@ -12,5 +12,5 @@ var Settings atomic.Pointer[string]
 
 // Both is what a tool that used both ways is stopped with.
 func Both(clog, settings string) string {
-	return "clog.SetLevelFromEnv(\"" + clog + "\") and settings.Flags both set how much is logged from the environment: take the clog line out of main, as settings.Flags reads " + settings + " itself"
+	return "clog.SetLevelFromEnv(\"" + clog + "\") and settings.Flags both set how much is logged from the environment: take the clog line out of main, as settings.Flags reads " + settings + " itself, or set From.OwnLog to keep it"
 }

@@ -417,3 +417,36 @@ func TestFlagsPanicBesideClogsOwnLine(t *testing.T) {
 	}()
 	Flags(pflag.NewFlagSet("zzyzx-mcp", pflag.ContinueOnError), From{Prefix: "ZZYZX", File: ".zzyzx-mcp"})
 }
+
+// A tool that sets how much it logs by itself is left to: no --log, the variable unread, clog's own line allowed, and LOG in the file no setting.
+//
+//nolint:paralleltest // the log's level, and which way it was set, are the process's
+func TestAToolCanKeepItsLogToItself(t *testing.T) {
+	was := clog.Log.GetLevel()
+	t.Cleanup(func() { clog.Log.SetLevel(was) })
+
+	// as in a tool whose main has clog's own line, and whose flags have not been added yet
+	logenv.Clog.Store(new("ZZYZX_LOG"))
+	defer logenv.Clog.Store(nil)
+	logenv.Settings.Store(nil)
+
+	home := t.TempDir()
+	from := From{Prefix: "ZZYZX", File: ".zzyzx-mcp", Home: home, OwnLog: true, Getenv: func(name string) (string, bool) { return "debug", name == "ZZYZX_LOG" }}
+	flags := pflag.NewFlagSet("zzyzx-mcp", pflag.ContinueOnError)
+
+	clog.Log.SetLevel(logrus.ErrorLevel)
+	Flags(flags, from)
+	if flags.Lookup(LogFlag) != nil || flags.Lookup(ConfigFlag) == nil || logenv.Settings.Load() != nil {
+		t.Errorf("a tool with its own log was given --log (%t), no --config (%t), or noted as setting the level here", flags.Lookup(LogFlag) != nil, flags.Lookup(ConfigFlag) == nil)
+	}
+	if err := Load(flags, from); err != nil || clog.Log.GetLevel() != logrus.ErrorLevel {
+		t.Errorf("a tool with its own log had it moved to %s, %v", clog.Log.GetLevel(), err)
+	}
+
+	if err := os.WriteFile(filepath.Join(home, ".zzyzx-mcp"), []byte("LOG=debug\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Load(flags, from); err == nil || !strings.Contains(err.Error(), "LOG in "+filepath.Join(home, ".zzyzx-mcp")+" names no setting") {
+		t.Errorf("LOG in the file of a tool with its own log: %v", err)
+	}
+}
