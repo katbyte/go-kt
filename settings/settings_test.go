@@ -289,7 +289,7 @@ func TestConfigFlagNamesItsFileAndVariable(t *testing.T) {
 func TestANoteAfterAValueIsNotPartOfIt(t *testing.T) {
 	t.Parallel()
 
-	for line, want := range map[string]string{
+	for line, want := range map[string]string{ //nolint:gosec // G101: made-up values for a made-up tool
 		"AUTH_TOKEN=a@b!c:x # mine":           "a@b!c:x",
 		"AUTH_TOKEN=a@b!c:x\t# mine":          "a@b!c:x",
 		"AUTH_TOKEN=a#b":                      "a#b",
