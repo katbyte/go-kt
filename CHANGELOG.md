@@ -1,3 +1,7 @@
+## Unreleased
+
+- **Plain http to a server is one shared setting.** `settings.PlainHTTPFlags` adds `--allow-http` and `--allow-http-for` for a tool that asks.
+
 ## v0.12.0 (2026-12-26)
 
 - **A test can start a server over stdio with a client of its own.** `Binary.StdioWith` takes the client's options.
