@@ -1,4 +1,4 @@
-## Unreleased
+## v0.12.2 (2026-12-26)
 
 - **A question before a change can say what an id is.** A tool's `BeforeAsk` fills `AskedCall.About` by argument name.
 
