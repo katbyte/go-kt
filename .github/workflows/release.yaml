@@ -1,8 +1,8 @@
 ---
 name: release
 
-# A library has nothing to build or sign, so a release is just the tag plus the matching
-# CHANGELOG.md section published as GitHub release notes (goreleaser is for the binaries).
+# A library publishes no files, so a release is the signed tag plus the matching CHANGELOG.md section as its notes. There is nothing to sign or
+# attest beyond the tag itself.
 
 on:
   push:
@@ -17,6 +17,15 @@ jobs:
     permissions:
       contents: write # creates the release
     steps:
+      # a release is only made from a tag signed with a key GitHub knows: a plain or unsigned tag stops here, before anything is published
+      - name: refuse a tag that is not signed
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          object=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG}" --jq '.object | select(.type == "tag") | .sha')
+          [ -n "$object" ] || { echo "::error::${TAG} is a plain tag, which cannot carry a signature: make it with git tag -s"; exit 1; }
+          [ "$(gh api "repos/${GITHUB_REPOSITORY}/git/tags/${object}" --jq '.verification.verified')" = "true" ] || { echo "::error::${TAG} is not signed with a key GitHub knows: make it with git tag -s"; exit 1; }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
